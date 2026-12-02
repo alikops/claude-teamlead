@@ -50,7 +50,7 @@ how to check it, is [docs/MECHANICS.md](docs/MECHANICS.md).
 ### Claude Code
 
 ```text
-/plugin marketplace add <github-user>/claude-teamlead
+/plugin marketplace add alikops/claude-teamlead
 /plugin install teamlead@claude-teamlead
 ```
 

@@ -2,3 +2,6 @@
 # The Russian README legitimately contains Cyrillic text, which the private
 # denylist's cyrillic rule would otherwise flag.
 README_ru.md cyrillic
+# The owner publishes under this GitHub account; the install command names it.
+README.md account
+README_ru.md account

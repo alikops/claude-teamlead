@@ -45,7 +45,7 @@
 ## Установка в Claude Code
 
 ```text
-/plugin marketplace add <github-user>/claude-teamlead
+/plugin marketplace add alikops/claude-teamlead
 /plugin install teamlead@claude-teamlead
 ```
 
