@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# pre-merge-commit: leak check over the range a merge brings in.
+#
+# Why: a merge of a branch whose commits were made with the hooks off (another
+# machine, another clone) is the last step before the code can ship.
+# Which range: for an automatic merge git has not written MERGE_HEAD yet; the
+# merge result is in the index, and the staged diff against HEAD is exactly
+# what the merge adds, so `--staged` covers the incoming range. If MERGE_HEAD
+# does exist, the range HEAD..MERGE_HEAD is checked instead. (A merge finished
+# by `git commit` after conflicts or --no-commit goes through pre-commit,
+# which checks the staged changes.)
+set -u
+ROOT=$(git rev-parse --show-toplevel) || exit 2
+cd "$ROOT" || exit 2
+# Leak checker command: $LEAK_CHECK_CMD from the environment, else from release.conf,
+# else the bundled default. release.conf is looked up exactly as the release
+# scripts do: 1. $RELEASE_CONF, 2. release.conf in the directory that holds
+# lib_releases.sh (found among the repository's files), else <repo>/release.conf.
+CMD=${LEAK_CHECK_CMD:-}
+if [ -z "$CMD" ]; then
+    conf=${RELEASE_CONF:-}
+    if [ -z "$conf" ]; then
+        lib=$(git ls-files --cached --others --exclude-standard -- lib_releases.sh '*/lib_releases.sh' 2>/dev/null | head -n 1)
+        if [ -n "$lib" ]; then conf=$ROOT/$(dirname "$lib")/release.conf; else conf=$ROOT/release.conf; fi
+    fi
+    if [ -f "$conf" ]; then
+        # shellcheck disable=SC1090
+        CMD=$( . "$conf" >/dev/null 2>&1; printf '%s' "${LEAK_CHECK_CMD:-}" )
+    fi
+fi
+CMD=${CMD:-python3 scripts/check_leaks.py}
+
+if merge_head=$(git rev-parse -q --verify MERGE_HEAD); then
+    ARG="HEAD..$merge_head"
+else
+    ARG="--staged"
+fi
+bash -c "$CMD $ARG"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "pre-merge-commit: leak check failed (exit $rc) for: $CMD $ARG" >&2
+    echo "The merge is not committed. Fix the finding; do not bypass the hook." >&2
+    exit 1
+fi
+exit 0

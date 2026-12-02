@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Block commits that add private data. Enable with: git config core.hooksPath .githooks
+set -uo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+"$root/tools/check_public.sh" --staged
+rc=$?
+if [ "$rc" -eq 1 ]; then
+  echo "pre-commit: leak guard found private data in staged lines (masked above)." >&2
+  echo "Inspect with: git diff --cached -U0   |  fix it, or add a justified entry to .leakignore." >&2
+  exit 1
+elif [ "$rc" -ne 0 ]; then
+  echo "pre-commit: leak guard could not run (exit $rc); commit blocked." >&2
+  exit 1
+fi

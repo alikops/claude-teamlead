@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# pre-commit: block the commit when the leak checker finds something in the
+# staged changes.
+#
+# Why: the check must run where the mistake is made, not only at deploy time.
+# Fail closed: a missing checker (exit 127) blocks too; a guard that silently
+# does nothing is the worst outcome. Do not bypass with --no-verify: fix the
+# finding, or add a documented false positive to the checker's ignore list.
+set -u
+ROOT=$(git rev-parse --show-toplevel) || exit 2
+cd "$ROOT" || exit 2
+# Leak checker command: $LEAK_CHECK_CMD from the environment, else from release.conf,
+# else the bundled default. release.conf is looked up exactly as the release
+# scripts do: 1. $RELEASE_CONF, 2. release.conf in the directory that holds
+# lib_releases.sh (found among the repository's files), else <repo>/release.conf.
+CMD=${LEAK_CHECK_CMD:-}
+if [ -z "$CMD" ]; then
+    conf=${RELEASE_CONF:-}
+    if [ -z "$conf" ]; then
+        lib=$(git ls-files --cached --others --exclude-standard -- lib_releases.sh '*/lib_releases.sh' 2>/dev/null | head -n 1)
+        if [ -n "$lib" ]; then conf=$ROOT/$(dirname "$lib")/release.conf; else conf=$ROOT/release.conf; fi
+    fi
+    if [ -f "$conf" ]; then
+        # shellcheck disable=SC1090
+        CMD=$( . "$conf" >/dev/null 2>&1; printf '%s' "${LEAK_CHECK_CMD:-}" )
+    fi
+fi
+CMD=${CMD:-python3 scripts/check_leaks.py}
+
+# shellcheck disable=SC2086
+bash -c "$CMD --staged"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "pre-commit: leak check failed (exit $rc) for: $CMD --staged" >&2
+    echo "Fix the finding. Do not bypass with --no-verify." >&2
+    exit 1
+fi
+exit 0

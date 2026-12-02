@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "claude-teamlead",
+  "description": "A battle-tested way to build apps and sites with Claude Code: the session leads, cheaper subagents execute, work is accepted by running it, and risky changes get context-free review.",
+  "owner": {
+    "name": "claude-teamlead contributors"
+  },
+  "plugins": [
+    {
+      "name": "teamlead",
+      "description": "Team-lead workflow for Claude Code: risk-triggered modes, acceptance contracts, verification by what the user sees, context-free review, safe release scripts, data-isolation guard, and session memory hooks.",
+      "source": "./plugins/teamlead",
+      "category": "development",
+      "version": "0.1.0"
+    }
+  ]
+}

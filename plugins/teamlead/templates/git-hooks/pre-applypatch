@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# pre-applypatch: the same leak check for `git am`.
+#
+# Why: `git am` does NOT call pre-commit. It applies the patch to the working
+# tree and index and then commits through its own path, so the patch-transfer
+# route (code moving between two environments by patch) would bypass the guard.
+# pre-applypatch runs after the patch is applied to the index and before the
+# commit is created, so `--staged` sees exactly the incoming change.
+set -u
+ROOT=$(git rev-parse --show-toplevel) || exit 2
+cd "$ROOT" || exit 2
+# Leak checker command: $LEAK_CHECK_CMD from the environment, else from release.conf,
+# else the bundled default. release.conf is looked up exactly as the release
+# scripts do: 1. $RELEASE_CONF, 2. release.conf in the directory that holds
+# lib_releases.sh (found among the repository's files), else <repo>/release.conf.
+CMD=${LEAK_CHECK_CMD:-}
+if [ -z "$CMD" ]; then
+    conf=${RELEASE_CONF:-}
+    if [ -z "$conf" ]; then
+        lib=$(git ls-files --cached --others --exclude-standard -- lib_releases.sh '*/lib_releases.sh' 2>/dev/null | head -n 1)
+        if [ -n "$lib" ]; then conf=$ROOT/$(dirname "$lib")/release.conf; else conf=$ROOT/release.conf; fi
+    fi
+    if [ -f "$conf" ]; then
+        # shellcheck disable=SC1090
+        CMD=$( . "$conf" >/dev/null 2>&1; printf '%s' "${LEAK_CHECK_CMD:-}" )
+    fi
+fi
+CMD=${CMD:-python3 scripts/check_leaks.py}
+
+bash -c "$CMD --staged"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "pre-applypatch: leak check failed (exit $rc) for: $CMD --staged" >&2
+    echo "The patch is not committed. Fix the patch at its source; do not bypass the hook." >&2
+    exit 1
+fi
+exit 0

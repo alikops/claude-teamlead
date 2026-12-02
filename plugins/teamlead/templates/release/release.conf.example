@@ -1,0 +1,63 @@
+# release.conf: every project-specific setting of the release scripts.
+# Lookup order, the same for the release scripts and the git hooks:
+#   1. $RELEASE_CONF, if set (must be a file; no further search)
+#   2. release.conf in the directory that holds lib_releases.sh
+# (the hooks, which live in .git/hooks, find that directory among the repository's
+# files; if the scripts are not in the repository they fall back to <repo>/release.conf).
+# So: copy this file to release.conf next to the scripts, or point RELEASE_CONF at it.
+# The file is sourced by bash. Commands are strings run with `bash -c`; the
+# directory they work on is exported as $RELEASE_DIR.
+# Only APP_DIR, RELEASES_DIR and CURRENT_LINK are exported to commands; write
+# absolute paths in the commands below or `export` your own variables here.
+
+# --- Where things live -------------------------------------------------------
+APP_DIR=/srv/myapp/repo                  # git repository the releases are cut from
+RELEASES_DIR=/srv/myapp/releases         # snapshots live here: <prefix>_<YYYYMMDD>_<HHMMSS>
+CURRENT_LINK=/srv/myapp/current          # symlink to the live release (your service runs from it)
+RELEASE_BRANCH=main                      # deploy refuses on any other branch
+RELEASE_PREFIX=myapp                     # directory name prefix (default: release)
+KEEP_RELEASES=5                          # newest N kept; current and rollback target are never removed
+# SHARED_DIRS="node_modules uploads"     # paths symlinked from APP_DIR into each release (must not be in git)
+
+# --- Guards before anything is touched ---------------------------------------
+REQUIRED_TOOLS="git tar curl"            # names (looked up on PATH) or file paths; a missing one refuses the deploy
+LEAK_CHECK_CMD="python3 scripts/check_leaks.py"   # must accept: --tree | --staged | <base>..<head>; exit != 0 = finding
+INSTALL_HOOKS_CMD=                       # default: install_hooks.sh one level above these scripts; "none" disables (loud)
+
+# --- Test, bootstrap, restart ------------------------------------------------
+TEST_CMD="./run-tests.sh"                # run INSIDE the snapshot; failure = refuse, link untouched
+TEST_ENV_UNSET="DATABASE_URL APP_ENV"    # shell variables removed for the test run (they leak into tests otherwise)
+BOOTSTRAP_CMD="./migrate.sh && ./preflight.sh"   # run on the NEW release before the switch (migrations, config preflight)
+RESTART_CMD="sudo systemctl restart myapp"       # runs after the switch, and again after a rollback
+# Any command works here: a process manager, a container restart, a touch of a reload file.
+
+# --- Live check (check_service_live.sh): leave a line empty to skip that check
+LIVE_CHECK_CMD=                          # default: check_service_live.sh next to the scripts
+LIVE_TIMEOUT_SEC=60
+LIVE_INTERVAL_SEC=2
+LIVE_UNIT_CMD="systemctl is-active --quiet myapp"
+LIVE_RELEASE_CMD='readlink /proc/$(systemctl show myapp -p MainPID --value)/cwd'   # dir the process runs from (Linux)
+LIVE_PORT_OWNER_CMD="lsof -nP -iTCP:8080 -sTCP:LISTEN -t"   # pid listening on the port
+LIVE_MAIN_PID_CMD="systemctl show myapp -p MainPID --value" # must equal the port owner
+LIVE_HEALTH_URL="http://127.0.0.1:8080/health"
+LIVE_HEALTH_MARKER='"status":"ok"'       # required with the URL: proves the app answers, not just the proxy
+LIVE_WORKERS_CMD=                        # prints a number
+LIVE_WORKERS_EXPECT=                     # exact count; empty = at least 1
+LIVE_FAIL_DIAG_CMD="journalctl -u myapp -n 25 --no-pager"   # printed when the check fails
+
+# --- Release lock -------------------------------------------------------------
+# A repository everyone who releases can already push to (path or URL). The lock
+# is the ref refs/locks/release in it. No repository = scripts refuse to run.
+RELEASE_LOCK_REPO=/srv/myapp/repo
+# RELEASE_LOCK_STALE_SEC=7200            # shown as stale after this; never auto-broken
+
+# --- Staging (publish_staging.sh) --------------------------------------------
+STAGING_DIR=/srv/myapp-staging/repo      # its own git tree, checked out on STAGING_BRANCH
+STAGING_BRANCH=staging
+STAGING_FETCH_CMD="git fetch -q origin"  # optional: bring the ref in first
+STAGING_DEFAULT_REF=origin/main          # ref published when no argument is given (default: RELEASE_BRANCH)
+STAGING_RESTART_CMD="sudo systemctl restart myapp-staging"
+# Required: publish_staging.sh refuses without it. It does not fall back to LIVE_CHECK_CMD, whose
+# LIVE_* settings above describe production and would pass while staging is down.
+# Point it at a second config: RELEASE_CONF=/etc/myapp/staging.conf bash /path/to/check_service_live.sh
+STAGING_LIVE_CHECK_CMD=
