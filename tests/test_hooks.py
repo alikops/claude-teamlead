@@ -34,6 +34,17 @@ def write(path, text):
         f.write(text)
 
 
+def nopython_path(tmp):
+    """A PATH holding symlinks to the tools the hooks need, but no python3."""
+    d = os.path.join(tmp, "nopy-bin")
+    os.makedirs(d, exist_ok=True)
+    for tool in ("bash", "cat", "head", "tail", "wc", "tr", "git", "dirname", "env", "sed", "grep"):
+        src = shutil.which(tool)
+        if src and not os.path.exists(os.path.join(d, tool)):
+            os.symlink(src, os.path.join(d, tool))
+    return d
+
+
 def iso(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -126,6 +137,75 @@ class SessionContextTests(TempProject):
         self.assertIn("FROM-CWD", p.stdout)
 
 
+    # --- byte caps -------------------------------------------------------
+    def section(self, out, header):
+        """Text of one '## ' section, up to the next '## ' header."""
+        start = out.index(header)
+        nxt = out.find("\n## ", start + 1)
+        return out[start:] if nxt == -1 else out[start:nxt]
+
+    def test_primer_byte_cap_with_note_and_valid_utf8(self):
+        write(self.p(".claude", "primer.md"), ("\u00e9" * 20000 + "\n") * 5)  # 5 long lines
+        code, out, _ = self.run_hook()
+        self.assertEqual(code, 0)
+        sec = self.section(out, "## Primer")
+        self.assertLess(len(sec.encode("utf-8")), 30000 + 600)
+        self.assertIn("truncated by the hook", sec)
+        self.assertIn("primer.md", sec.splitlines()[-1])
+
+    def test_lessons_byte_cap(self):
+        write(self.p(".claude", "lessons.md"), "".join("L%d " % i + "x" * 30000 + "\n" for i in range(3)))
+        code, out, _ = self.run_hook()
+        self.assertEqual(code, 0)
+        sec = self.section(out, "## Lessons")
+        self.assertLess(len(sec.encode("utf-8")), 8000 + 600)
+        self.assertIn("truncated by the hook", sec)
+
+    def test_task_byte_cap(self):
+        write(self.p(".claude", "task.md"), "\u044f" * 100000 + "\n")
+        code, out, _ = self.run_hook()
+        self.assertEqual(code, 0)
+        sec = out[out.index("## Current task"):]
+        self.assertLess(len(sec.encode("utf-8")), 8000 + 600)
+        self.assertIn("truncated by the hook", sec)
+
+    def test_byte_cap_env_override(self):
+        write(self.p(".claude", "task.md"), "y" * 5000 + "\n")
+        _, out, _ = self.run_hook(env_extra={"TEAMLEAD_TASK_MAX_BYTES": "1000"})
+        sec = out[out.index("## Current task"):]
+        self.assertLess(len(sec.encode("utf-8")), 1000 + 600)
+        self.assertIn("truncated by the hook", sec)
+
+    def test_bad_byte_cap_values_fall_back_to_default(self):
+        write(self.p(".claude", "task.md"), "y" * 20000 + "\n")
+        for bad in ("-5", "abc", "1.5", ""):
+            code, out, _ = self.run_hook(env_extra={"TEAMLEAD_TASK_MAX_BYTES": bad})
+            self.assertEqual(code, 0)
+            sec = out[out.index("## Current task"):]
+            self.assertLess(len(sec.encode("utf-8")), 8000 + 600, bad)
+            self.assertIn("truncated by the hook", sec, bad)
+
+    def test_no_python_still_bounded_and_exit_zero(self):
+        write(self.p(".claude", "primer.md"), "p" * 100000 + "\n")
+        write(self.p(".claude", "task.md"), "y" * 100000 + "\n")
+        code, out, _ = self.run_hook(env_extra={"PATH": nopython_path(self.tmp)})
+        self.assertEqual(code, 0)
+        self.assertLess(len(out.encode("utf-8")), 30000 + 8000 + 3000)
+
+    def test_small_files_unchanged_exact(self):
+        write(self.p(".claude", "primer.md"), "PRIMER-LINE\n")
+        write(self.p(".claude", "lessons.md"), "[2000-01-01] | a | b\n")
+        write(self.p(".claude", "task.md"), "# Task: T\n")
+        _, out, _ = self.run_hook()
+        self.assertEqual(
+            out,
+            "# Session context (teamlead session-context hook)\n\n"
+            "## Primer (%s)\nPRIMER-LINE\n\n"
+            "## Lessons, last 12 (%s)\n[2000-01-01] | a | b\n\n"
+            "## Current task (.claude/task.md)\n# Task: T\n"
+            % (self.p(".claude", "primer.md"), self.p(".claude", "lessons.md")))
+
+
 class TaskReinjectTests(TempProject):
     def test_prints_task_head_only_20_lines(self):
         write(self.p(".claude", "task.md"), "".join("t%d\n" % i for i in range(40)))
@@ -159,6 +239,44 @@ class TaskReinjectTests(TempProject):
         code, out, _ = run(REINJECT, project=self.proj)
         self.assertEqual(code, 0)
         self.assertIn("[loop]", out)
+
+
+    # --- byte caps -------------------------------------------------------
+    def test_huge_first_line_is_byte_capped_valid_utf8(self):
+        write(self.p(".claude", "task.md"), "\u044f" * 100000 + "\nsecond\n")  # ~200 KB
+        p = subprocess.run(["bash", REINJECT], capture_output=True,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=self.proj), cwd=self.proj)
+        self.assertEqual(p.returncode, 0)
+        out = p.stdout.decode("utf-8")  # raises if a character was cut
+        self.assertLess(len(p.stdout), 3000 + 600)
+        self.assertIn("truncated by the hook", out)
+        self.assertIn(self.p(".claude", "task.md"), out)
+
+    def test_cap_env_override(self):
+        write(self.p(".claude", "task.md"), "z" * 5000 + "\n")
+        _, out, _ = run(REINJECT, project=self.proj, env_extra={"TEAMLEAD_TASK_REINJECT_MAX_BYTES": "500"})
+        self.assertLess(len(out.encode("utf-8")), 500 + 600)
+        self.assertIn("truncated by the hook", out)
+
+    def test_bad_cap_values_fall_back_to_default(self):
+        write(self.p(".claude", "task.md"), "z" * 20000 + "\n")
+        for bad in ("-5", "abc", "1.5", ""):
+            code, out, _ = run(REINJECT, project=self.proj,
+                               env_extra={"TEAMLEAD_TASK_REINJECT_MAX_BYTES": bad})
+            self.assertEqual(code, 0)
+            self.assertLess(len(out.encode("utf-8")), 3000 + 600, bad)
+            self.assertIn("truncated by the hook", out, bad)
+
+    def test_no_python_still_bounded_and_exit_zero(self):
+        write(self.p(".claude", "task.md"), "z" * 100000 + "\n")
+        code, out, _ = run(REINJECT, project=self.proj, env_extra={"PATH": nopython_path(self.tmp)})
+        self.assertEqual(code, 0)
+        self.assertLessEqual(len(out.encode("utf-8")), 3000 + len("[task file]\n"))
+
+    def test_small_task_output_unchanged_exact(self):
+        write(self.p(".claude", "task.md"), "# Task: X\nline2\n")
+        _, out, _ = run(REINJECT, project=self.proj)
+        self.assertEqual(out, "[task file]\n# Task: X\nline2\n")
 
 
 class ReleaseGateTests(TempProject):

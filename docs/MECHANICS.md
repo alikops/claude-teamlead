@@ -808,7 +808,7 @@ raises the working mode.
 
 **Problem.** A new session should continue without a retelling, but an unbounded primer once grew past 100 KB and flooded every session's context at start.
 
-**How it works.** A short state file, under 100 lines: done, next step, blockers. Update it after each task and mark stale entries "outdated: see ...". The session-start hook prints it and truncates at 150 lines with a warning, so a runaway primer cannot swamp a session; do not rely on that.
+**How it works.** A short state file, under 100 lines: done, next step, blockers. Update it after each task and mark stale entries "outdated: see ...". The session-start hook prints it and truncates at 150 lines and at 30000 bytes with a warning or note, so a runaway primer cannot swamp a session; do not rely on that.
 
 **What it leads to.** Fast, bounded starts. The cost is constant small edits.
 
@@ -1410,7 +1410,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** A new session knows nothing, and an unbounded primer once flooded every session's context at start.
 
-**How it works.** On SessionStart it prints the primer (project `.claude/primer.md`, else `~/.claude/primer.md`), cut at `TEAMLEAD_PRIMER_MAX_LINES` lines (default 150) with a warning, the last `TEAMLEAD_LESSONS_TAIL` lessons (default 12), the git branch with the first 20 lines of `git status`, and `.claude/task.md`. It always exits 0.
+**How it works.** On SessionStart it prints the primer (project `.claude/primer.md`, else `~/.claude/primer.md`), cut at `TEAMLEAD_PRIMER_MAX_LINES` lines (default 150) with a warning, the last `TEAMLEAD_LESSONS_TAIL` lessons (default 12), the git branch with the first 20 lines of `git status`, and `.claude/task.md`. After the line caps, byte caps apply: `TEAMLEAD_PRIMER_MAX_BYTES` (default 30000), `TEAMLEAD_LESSONS_MAX_BYTES` (8000) and `TEAMLEAD_TASK_MAX_BYTES` (8000). They cut at a UTF-8 character boundary and end the section with a note naming the full file; empty, non-numeric or negative values fall back to the defaults. It always exits 0.
 
 **What it leads to.** Every session starts from the same base. A few tokens per start. To turn it off, do not create the files or disable the plugin's hook in your settings.
 
@@ -1422,7 +1422,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** The contract and the loop fade in a long session. A blocking hook that refused edits without a task file was considered and deliberately not installed, because reminders proved enough and blocking adds friction on trivial work.
 
-**How it works.** On UserPromptSubmit it prints the first 20 lines of `.claude/task.md`; with no task file it prints a one-line reminder of the loop. `{"taskReinject": {"reminder": false}}` in `.claude/teamlead.json` silences the reminder (the task file is still shown). It always exits 0, because exit 2 on this event would block the prompt.
+**How it works.** On UserPromptSubmit it prints the first 20 lines of `.claude/task.md`, then caps them at `TEAMLEAD_TASK_REINJECT_MAX_BYTES` bytes (default 3000, cut at a character boundary, with a note naming the full file); with no task file it prints a one-line reminder of the loop. `{"taskReinject": {"reminder": false}}` in `.claude/teamlead.json` silences the reminder (the task file is still shown). It always exits 0, because exit 2 on this event would block the prompt.
 
 **What it leads to.** The mode and contract are in front of the model on every turn. A few tokens per prompt.
 

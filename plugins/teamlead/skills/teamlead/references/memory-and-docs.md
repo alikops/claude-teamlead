@@ -35,7 +35,7 @@ primer once grew past 100 KB and flooded every session's context at start.
 **How it works.** The primer is a short state file, **under 100 lines**: what is
 done, the next step, blockers. Update it after each task. Keep it per machine
 if machines differ. The session-start hook prints it. The hook truncates (default
-150 lines) and prints a warning, so a runaway primer cannot swamp a session; do
+150 lines, then 30000 bytes) and prints a warning, so a runaway primer cannot swamp a session; do
 not rely on that: keep it short yourself. Mark stale entries "outdated: see ...".
 When it grows, move finished history into a plan file or an archive and leave one
 line.
@@ -169,7 +169,7 @@ files and keep data local.
 **How it works.** Two hooks cover the need.
 
 - **Session start:** prints the primer, the last N lessons, the git branch and the first lines of `git status`, and the task file. It always exits 0: context is never a reason to block a session.
-- **Prompt submit:** prints the first 20 lines of the task file, or, when none exists, a one-line reminder of the loop (first line is mode and verification; contract before work; judge size after reading; cause with evidence; accept by running; non-trivial work gets a task file). It always exits 0, because exit 2 would block the prompt.
+- **Prompt submit:** prints the first 20 lines of the task file (capped at 3000 bytes), or, when none exists, a one-line reminder of the loop (first line is mode and verification; contract before work; judge size after reading; cause with evidence; accept by running; non-trivial work gets a task file). It always exits 0, because exit 2 would block the prompt.
 
 The hooks, their configuration and installation are shipped with the plugin
 under `${CLAUDE_PLUGIN_ROOT}/hooks/`; read the plugin README for the exact
