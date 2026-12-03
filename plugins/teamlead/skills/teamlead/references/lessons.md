@@ -205,10 +205,14 @@ Entry form: **incident** → rule → `reference`.
 ## Gates that prove intent
 
 - A commit gate for payment files searched its audit tag in the whole command text: an `echo` with
-  the tag passed, and a tag inside a message file was blocked. → Read the real commit message, or bind
-  a verdict file to the index tree. `surface-checklists.md`
-- A deploy gate passed when a marker variable stood anywhere in the line. → It proves intent, not
+  the tag passed, and a tag inside a message file was blocked. → Check the tag only in the real commit
+  message (every `-m`, the `-F` file, the message of HEAD for `--amend` or `-C`), or bind a verdict
+  file to the index tree. `surface-checklists.md`
+- A deploy gate passed when a marker variable stood anywhere in the line. → Count the marker only as
+  an env assignment in front of the deploy command itself. Even then it proves intent, not
   validation: call it a speed bump and keep the real gate in the release script. `release.md`
+- A primer grew past 1,100 lines while the start hook printed only its first 1,600 characters. →
+  Keep the primer an index under 100 lines and archive closed topics. `memory-and-docs.md`
 
 ## Working with the owner
 

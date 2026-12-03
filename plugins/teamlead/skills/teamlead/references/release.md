@@ -12,7 +12,8 @@ not from memory, a branch name, or an agent's report.
 
 **What was run and what was not.** The team that wrote this ran a validator agent with no write
 tools that reported in the chat, and a deploy gate hook that blocked the release script unless the
-command carried a marker variable. Where this plugin goes further (an approval file bound to a SHA,
+command carried a marker variable (after testing, narrowed to an env assignment in front of the deploy
+command itself; see "The release gate hook"). Where this plugin goes further (an approval file bound to a SHA,
 a SHA pin, a lock check, "NOT RUN counts as failure", the preflight command), the section says so.
 Those parts are tested in this repository's scenario tests. The team did not run them in production.
 The rollback floor is the other case: the team's own release script carried the mechanism, and the
@@ -162,8 +163,11 @@ request. Search its output and the process environment for a production key: not
 
 **Why.** The gate the team ran was a hook that parsed the shell command (wrappers, `bash -c`,
 `ssh`, `cd`, subshells) and blocked the deploy script unless the command carried a marker variable.
-A marker anywhere in the line passed, and the agent typed it itself, so it proved only intent, not
-validation. The gate
+The first version accepted the marker anywhere in the command line, so an `echo` or a comment
+carrying the marker passed. After testing, the team narrowed it: the deploy marker counts only as an
+environment assignment in front of the deploy command itself, including through `env`, `sudo`,
+`timeout` and `bash -c`, but not across `ssh`. The agent still types the marker itself, so even the
+narrow form proves only intent, not validation. The gate
 also did not exist on machines where the hook file was missing: on one server the settings
 referenced hook files that were not there; on a laptop the settings had no pre-tool hook at all.
 For an hour a session believed the gate was fake because it could not find the prefix in the

@@ -29,21 +29,40 @@ the memory directory; it appears once, and the other hits are links.
 
 ### The primer
 
-**Why.** A new session should continue without a retelling. But an unbounded
-primer once grew past 100 KB and flooded every session's context at start.
+**Why.** A new session should continue without a retelling. But a primer that
+only grows stops working. A session-start hook prints only what fits: since
+Claude Code 2.1.89, hook output over 10,000 characters is saved to a file, and
+the session gets the file path and a 2,000-character preview, and the model is
+not asked to read the file (source: <https://code.claude.com/docs/en/hooks>).
+Lesson: one machine's primer grew past 1,100 lines while its start hook printed
+only the first 1,600 characters, so sessions started from a random and partly
+stale slice of it. An earlier primer on another machine grew past 100 KB and
+flooded every session's context.
 
-**How it works.** The primer is a short state file, **under 100 lines**: what is
-done, the next step, blockers. Update it after each task. Keep it per machine
-if machines differ. The session-start hook prints it. The hook truncates (default
-150 lines, then 30000 bytes) and prints a warning, so a runaway primer cannot swamp a session; do
-not rely on that: keep it short yourself. Mark stale entries "outdated: see ...".
-When it grows, move finished history into a plan file or an archive and leave one
-line.
+**How it works.** The primer is an **index**, **under 100 lines**: one line per
+topic with a link to its plan. Details live in the plan, not in the primer.
+Closed topics move verbatim to an archive file such as
+`~/.claude/primer-archive-YYYY-MM-DD.md`; nothing is deleted. Each line looks
+like `- [date] topic: status; next step → plans/<file>.md`, under the sections
+"Production now" (facts from commands, with UTC), "In progress", "Waiting for
+the owner", "Blockers" and "Loose ends"; the template is
+[../templates/primer.md](../../../templates/primer.md). Update it after each
+task. Keep it per machine if machines differ. Mark stale entries "outdated: see
+...".
 
-**What it leads to.** Fast, bounded starts. Cost: constant small edits.
+The session-start hook prints it with defaults of 100 lines and 6,000
+characters for the primer, and about 9,000 characters for the whole output, a
+safety margin below the 10,000-character limit. When the primer is longer, the
+hook prints the first 100 lines and a warning. Do not rely on that: keep the
+primer short yourself.
 
-**How to verify.** `wc -l` on the primer is below 100. Start the hook script by
-hand (see the plugin README) and read what a new session would see.
+**What it leads to.** Fast, bounded starts that show the whole index. Cost:
+constant small edits and an archive file to keep.
+
+**How to verify.** `wc -l` on the primer is below 100, and every line points to
+a plan. Start the hook script by hand (see the plugin README), check that the
+output is under 9,000 characters (`... | wc -m`) and read what a new session
+would see.
 
 ### The lessons log
 
@@ -168,7 +187,7 @@ files and keep data local.
 
 **How it works.** Two hooks cover the need.
 
-- **Session start:** prints the primer, the last N lessons, the git branch and the first lines of `git status`, and the task file. It always exits 0: context is never a reason to block a session.
+- **Session start:** prints the primer, the last N lessons, the git branch and the first 15 lines of `git status`, and the task file. It always exits 0: context is never a reason to block a session. Its output has a budget in characters, not bytes: about 9,000 in total (primer 6,000, lessons 1,500, task file 1,000, git 300), because Claude Code saves hook output over 10,000 characters to a file and shows the session only a 2,000-character preview (see "The primer" for the source). When the lessons are cut, the newest lines stay. The old byte-named variables still work as character caps but are deprecated.
 - **Prompt submit:** prints the first 20 lines of the task file (capped at 3000 bytes), or, when none exists, a one-line reminder of the loop (first line is mode and verification; contract before work; judge size after reading; cause with evidence; accept by running; non-trivial work gets a task file). It always exits 0, because exit 2 would block the prompt.
 
 The hooks, their configuration and installation are shipped with the plugin
@@ -193,7 +212,9 @@ adds friction on trivial work.
 Hooks live outside version control, so they can drift between machines: on one
 machine five hooks were registered in settings but their files were missing, so
 sessions started without a primer. Check that each registered command exists and
-is executable (`test -x`), and sync them as part of machine setup.
+is executable (`test -x`), and sync them as part of machine setup. Keep manual
+backups of hooks outside `~/.claude/backups/`: Claude Code rotates its own config
+backups there, and it once removed a hook backup.
 
 **What it leads to.** Every session starts from the same base and sees the
 contract on every turn. Cost: a few tokens per prompt and per start.

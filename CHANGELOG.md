@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.1
+
+Start hook budget, primer template, gate history.
+
+- Session-start hook: its output budget is in characters, not bytes, and stays
+  under about 9,000 characters in total. Reason: Claude Code (since 2.1.89) saves
+  hook output over 10,000 characters to a file and gives the session only a
+  2,000-character preview, so a long primer used to reach the session as almost
+  nothing (<https://code.claude.com/docs/en/hooks>). New variables
+  `TEAMLEAD_PRIMER_MAX_CHARS` (6000), `TEAMLEAD_LESSONS_MAX_CHARS` (1500) and
+  `TEAMLEAD_TASK_MAX_CHARS` (1000); each cap covers its whole section, heading and
+  note included. `git status` is limited to 15 lines and 300 characters.
+- Cut lessons keep the newest lines, starting at a whole line, with the note before
+  them. Before, the oldest were kept.
+- The primer line cap defaults to 100 (it was 150), and the warning names the real
+  length. The old `TEAMLEAD_*_MAX_BYTES` variables are deprecated: they still work,
+  as character caps, when the matching `*_CHARS` variable is unset.
+- Primer template is now an index: one line per topic with a link to its plan,
+  closed topics move to an archive file, under 100 lines.
+- Docs: the history of the team's two gates is told accurately. The first deploy
+  gate accepted its marker anywhere in the command line, and the payment commit
+  gate searched its audit tag in the whole command. After testing, the team narrowed
+  both. Both still prove intent, not validation. Also a note to keep manual hook
+  backups outside `~/.claude/backups/`.
+
 ## 0.2.0
 
 Code fixes.

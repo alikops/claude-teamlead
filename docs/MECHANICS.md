@@ -811,13 +811,13 @@ raises the working mode.
 
 ### The primer
 
-**Problem.** A new session should continue without a retelling, but an unbounded primer once grew past 100 KB and flooded every session's context at start.
+**Problem.** A new session should continue without a retelling, but a primer that only grows stops working. Claude Code (since 2.1.89) saves hook output over 10,000 characters to a file and gives the session a 2,000-character preview, so a long primer reaches the session as almost nothing. One machine's primer grew past 1,100 lines while its start hook printed only the first 1,600 characters.
 
-**How it works.** A short state file, under 100 lines: done, next step, blockers. Update it after each task and mark stale entries "outdated: see ...". The session-start hook prints it and truncates at 150 lines and at 30000 bytes with a warning or note, so a runaway primer cannot swamp a session; do not rely on that.
+**How it works.** The primer is an index, under 100 lines: one line per topic, `- [date] topic: status; next step → plans/<file>.md`, with the details in the plan. Sections: production now (facts from commands, with UTC), in progress, waiting for the owner, blockers, loose ends. Closed topics move verbatim to an archive file such as `~/.claude/primer-archive-YYYY-MM-DD.md`; nothing is deleted. The session-start hook prints the first 100 lines, at most 6,000 characters, with a warning when the primer is longer; do not rely on that.
 
-**What it leads to.** Fast, bounded starts. The cost is constant small edits.
+**What it leads to.** Fast, bounded starts that show the whole index. The cost is constant small edits and an archive file.
 
-**How to verify.** `wc -l .claude/primer.md` is below 100. Run the session hook by hand and read what a new session would see.
+**How to verify.** `wc -l .claude/primer.md` is below 100 and each line links to a plan. Run the session hook by hand and read what a new session would see.
 
 **Lives in.** [memory-and-docs.md]; template [templates/primer.md]; printed by [hooks/session-context.sh].
 
@@ -1389,11 +1389,11 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** A change to payment code can be committed with no audit. The team ran a commit gate for it. It is described here and not shipped as code.
 
-**How it works.** The gate recognised `git commit` after shell parsing (wrappers, `-C`, `cd`, `bash -c`), worked out what the commit would take (the index plus a `git add` in the same command, `-a`, or only the paths of `commit -- <paths>`, with renames detected), and matched payment files by path pattern. For a mixed file it counted only diffs whose lines match payment words. It required an audit tag and failed open, with a visible message, on a parser error of its own. Testing found that the tag was searched in the whole command, so an `echo` or a comment carrying it passed, that a tag inside a `-F` message file was blocked by mistake, and that variables or another interpreter get past it. The agent writes the tag itself, so it proves intent, not an audit. A better design reads the real message in a `commit-msg` hook, or binds an auditor's verdict file to the index tree (`git write-tree`).
+**How it works.** The gate recognised `git commit` after shell parsing (wrappers, `-C`, `cd`, `bash -c`), worked out what the commit would take (the index plus a `git add` in the same command, `-a`, or only the paths of `commit -- <paths>`, with renames detected), and matched payment files by path pattern. For a mixed file it counted only diffs whose lines match payment words. It required an audit tag and failed open, with a visible message, on a parser error of its own. Testing found that the tag was searched in the whole command, so an `echo` or a comment carrying it passed, that a tag inside a `-F` message file was blocked by mistake, and that variables or another interpreter get past it. The team then narrowed it: the tag counts only in the real commit message (every `-m`, the `-F` file read the way git reads it, the message of HEAD for `--amend` or `-C`); an editor or `-F -` is blocked; and a hook that reads `-F` must never open a FIFO or a directory, which would hang. The agent writes the tag itself, so even the narrowed gate proves intent, not an audit. A better design reads the real message in a `commit-msg` hook, or binds an auditor's verdict file to the index tree (`git write-tree`).
 
 **What it leads to.** A speed bump in front of unaudited payment commits, like the release gate. The cost is a project list of payment paths and words.
 
-**How to verify.** In a sandbox repository, commit a payment path with and without the tag, with `-a`, with `-- <path>`, and with the tag only in an `echo`: the last one shows the weakness.
+**How to verify.** In a sandbox repository, commit a payment path with and without the tag, with `-a`, with `-- <path>`, and with the tag only in an `echo`: the last one must be blocked. It still proves intent, not an audit.
 
 **Lives in.** [surface-checklists.md] ("An optional commit gate for payment files"); the audit itself is [agents/payment-auditor.md].
 
@@ -1473,9 +1473,9 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 ### Hook: session context
 
-**Problem.** A new session knows nothing, and an unbounded primer once flooded every session's context at start.
+**Problem.** A new session knows nothing, and Claude Code (since 2.1.89) saves hook output over 10,000 characters to a file and shows the session only a 2,000-character preview (plain stdout is measured as a whole, each JSON field such as `additionalContext` separately; no setting changes it). A 24 KB start output arrived as that preview.
 
-**How it works.** On SessionStart it prints the primer (project `.claude/primer.md`, else `~/.claude/primer.md`), cut at `TEAMLEAD_PRIMER_MAX_LINES` lines (default 150) with a warning, the last `TEAMLEAD_LESSONS_TAIL` lessons (default 12), the git branch with the first 20 lines of `git status`, and `.claude/task.md`. After the line caps, byte caps apply: `TEAMLEAD_PRIMER_MAX_BYTES` (default 30000), `TEAMLEAD_LESSONS_MAX_BYTES` (8000) and `TEAMLEAD_TASK_MAX_BYTES` (8000). They cut at a UTF-8 character boundary and end the section with a note naming the full file; empty, non-numeric or negative values fall back to the defaults. It always exits 0.
+**How it works.** On SessionStart it prints the primer (project `.claude/primer.md`, else `~/.claude/primer.md`), cut at `TEAMLEAD_PRIMER_MAX_LINES` lines (default 100) with a warning that names the real length, the last `TEAMLEAD_LESSONS_TAIL` lessons (default 12), the git branch with at most 15 lines of `git status`, and `.claude/task.md`. Character caps apply to each section, heading and note included: `TEAMLEAD_PRIMER_MAX_CHARS` (default 6000), `TEAMLEAD_LESSONS_MAX_CHARS` (1500) and `TEAMLEAD_TASK_MAX_CHARS` (1000); git gets 300. The total stays under 9,000 characters, a margin below the 10,000 limit. A cut section carries a note naming the full file; cut lessons keep the newest lines, from a whole line. Empty, non-numeric, negative or zero values fall back to the defaults. The old `*_BYTES` names are deprecated: they still work, as character caps, when the matching `*_CHARS` variable is unset. It always exits 0.
 
 **What it leads to.** Every session starts from the same base. A few tokens per start. To turn it off, do not create the files or disable the plugin's hook in your settings.
 
@@ -1497,7 +1497,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 ### Hook: release gate
 
-**Problem.** The gate the team ran parsed the shell command (wrappers, `bash -c`, `ssh`, `cd`, subshells) and blocked the deploy script unless the command carried a marker variable. A marker anywhere in the line passed, so it proved intent, not validation. It also did not exist on machines where the hook file was missing. A session spent an hour believing it was fake, then it stopped a deploy.
+**Problem.** The gate the team ran parsed the shell command (wrappers, `bash -c`, `ssh`, `cd`, subshells) and blocked the deploy script unless the command carried a marker variable. The first version accepted the marker anywhere in the line, so an `echo` or a comment carrying it passed. After testing, the team narrowed it to an env assignment in front of the deploy command itself, including through `env`, `sudo`, `timeout` and `bash -c`, but not across `ssh`. Even then it proved intent, not validation. It also did not exist on machines where the hook file was missing. A session spent an hour believing it was fake, then it stopped a deploy.
 
 **How it works.** On PreToolUse for Bash, a command containing a configured pattern (`releaseGate.commands`, substring match) runs only if `.claude/release-approval.json` says `"verdict": "GO"`, is younger than `maxAgeMinutes` (default 60), and its `sha` equals `git rev-parse HEAD` of the repository the command runs in: the session's working directory, moved by a `cd`/`pushd DIR` earlier on the command line, then by a directory written in front of the pattern (`bash /srv/app/scripts/deploy.sh` is checked against `/srv/app`). Commands run on another machine (ssh) or through a wrapper script are not followed. Rollback commands are never gated, on any path, while a deploy command that only mentions rollback (in a log file name, an argument or a comment) is gated; the exact rule is in the hook's header comment. A `maxAgeMinutes` that is not a positive finite number falls back to 60, and an unexpected error after a guarded command matched blocks it (exit 2). It is off in the template. The approval file with SHA and freshness is this plugin's stricter design: it is tested in this repository, and the team did not run it in production.
 

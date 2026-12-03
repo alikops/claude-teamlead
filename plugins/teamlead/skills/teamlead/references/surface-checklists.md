@@ -75,14 +75,19 @@ payment trigger files in its `CLAUDE.md`, and the gate reads that list.
   `commit -- <paths>` only those paths. Renames were detected, so moving a payment file counted.
 - A payment file was recognised by a path pattern. For a mixed file (one big server module) it
   counted only when the diff lines matched payment words.
-- The commit needed an audit tag in the command. On an error of its own parser the gate failed open
+- The commit needed an audit tag. On an error of its own parser the gate failed open
   with a visible message, so a bug in the gate did not stop all work.
 
 **What testing found.**
-- The tag was searched in the whole command text. An `echo` or a `# comment` carrying the tag
-  passed, and `-F <message file>` with the tag in the file was blocked by mistake.
-- The agent that commits writes the tag itself, so the gate proves intent, not that an audit
-  happened.
+- The first version searched the tag in the whole command text. An `echo` or a `# comment`
+  carrying the tag passed, and `-F <message file>` with the tag in the file was blocked by mistake.
+- After testing, the team narrowed it. The tag counts only in the real commit message: every `-m`,
+  the `-F` file read the way git reads it, and the message of HEAD for `--amend` or `-C`. An editor
+  (no message on the command line) or `-F -` (the message comes from stdin) is blocked, because the
+  message cannot be read. A hook that reads `-F` must never open a FIFO or a directory: it would
+  hang.
+- The agent that commits writes the tag itself, so even the narrowed gate proves intent, not that
+  an audit happened.
 - Indirection (variables, another interpreter) passes.
 
 **A better design, if you build it.** Do not read the command. A git `commit-msg` hook reads the real

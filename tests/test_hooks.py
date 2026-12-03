@@ -100,15 +100,14 @@ class SessionContextTests(TempProject):
         write(self.p(".claude", "primer.md"), "".join("line %d\n" % i for i in range(400)))
         code, out, _ = self.run_hook()
         self.assertEqual(code, 0)
-        self.assertIn("line 149", out)
-        self.assertNotIn("line 150\n", out)
-        self.assertIn("WARNING: primer truncated", out)
-        self.assertIn("150 of 400", out)
+        self.assertIn("line 99\n", out)
+        self.assertNotIn("line 100\n", out)
+        self.assertIn("WARNING: the primer has 400 lines against the rule of 100", out)
 
     def test_primer_cap_is_configurable_and_short_primer_has_no_warning(self):
         write(self.p(".claude", "primer.md"), "".join("line %d\n" % i for i in range(30)))
         _, out, _ = self.run_hook(env_extra={"TEAMLEAD_PRIMER_MAX_LINES": "10"})
-        self.assertIn("WARNING: primer truncated", out)
+        self.assertIn("WARNING: the primer has 30 lines", out)
         _, out, _ = self.run_hook()
         self.assertNotIn("WARNING", out)
 
@@ -137,60 +136,131 @@ class SessionContextTests(TempProject):
         self.assertIn("FROM-CWD", p.stdout)
 
 
-    # --- byte caps -------------------------------------------------------
+    # --- character caps ----------------------------------------------------
     def section(self, out, header):
         """Text of one '## ' section, up to the next '## ' header."""
         start = out.index(header)
         nxt = out.find("\n## ", start + 1)
         return out[start:] if nxt == -1 else out[start:nxt]
 
-    def test_primer_byte_cap_with_note_and_valid_utf8(self):
+    def test_primer_char_cap_with_note_and_valid_utf8(self):
         write(self.p(".claude", "primer.md"), ("\u00e9" * 20000 + "\n") * 5)  # 5 long lines
         code, out, _ = self.run_hook()
         self.assertEqual(code, 0)
         sec = self.section(out, "## Primer")
-        self.assertLess(len(sec.encode("utf-8")), 30000 + 600)
-        self.assertIn("truncated by the hook", sec)
+        self.assertLessEqual(len(sec), 6000 + 1)
+        self.assertIn("cut by the hook", sec)
         self.assertIn("primer.md", sec.splitlines()[-1])
 
-    def test_lessons_byte_cap(self):
-        write(self.p(".claude", "lessons.md"), "".join("L%d " % i + "x" * 30000 + "\n" for i in range(3)))
+    def test_caps_count_characters_not_bytes(self):
+        # Cyrillic is 2 bytes per character: a byte cap would show half as much.
+        write(self.p(".claude", "task.md"), "\u044f" * 5000 + "\n")
+        _, out, _ = self.run_hook()
+        cyr = self.section(out, "## Current task")
+        write(self.p(".claude", "task.md"), "y" * 5000 + "\n")
+        _, out, _ = self.run_hook()
+        asc = self.section(out, "## Current task")
+        self.assertLessEqual(len(cyr), 1000 + 1)
+        self.assertLessEqual(len(asc), 1000 + 1)
+        self.assertEqual(len(cyr), len(asc))
+        self.assertGreater(cyr.count("\u044f"), 800)
+
+    def test_lessons_char_cap_keeps_newest_whole_lines(self):
+        write(self.p(".claude", "lessons.md"),
+              "".join("L%02d " % i + "x" * 300 + "\n" for i in range(12)))
         code, out, _ = self.run_hook()
         self.assertEqual(code, 0)
         sec = self.section(out, "## Lessons")
-        self.assertLess(len(sec.encode("utf-8")), 8000 + 600)
-        self.assertIn("truncated by the hook", sec)
+        self.assertLessEqual(len(sec), 1500 + 1)
+        self.assertIn("cut by the hook", sec)
+        self.assertIn("L11 ", sec)
+        self.assertNotIn("L00 ", sec)
+        self.assertLess(sec.index("cut by the hook"), sec.index("L11 "))
+        body = sec.split("\n", 2)[2]  # after heading and note
+        for line in body.splitlines():
+            self.assertTrue(line.startswith("L"), line[:20])  # starts at a whole line
 
-    def test_task_byte_cap(self):
-        write(self.p(".claude", "task.md"), "\u044f" * 100000 + "\n")
+    def test_task_char_cap_env_override(self):
+        write(self.p(".claude", "task.md"), "y" * 5000 + "\n")
+        _, out, _ = self.run_hook(env_extra={"TEAMLEAD_TASK_MAX_CHARS": "500"})
+        sec = out[out.index("## Current task"):]
+        self.assertLessEqual(len(sec), 500 + 1)
+        self.assertIn("cut by the hook", sec)
+
+    def test_old_bytes_var_is_a_char_cap_when_chars_unset(self):
+        write(self.p(".claude", "task.md"), "\u044f" * 5000 + "\n")
+        _, out, _ = self.run_hook(env_extra={"TEAMLEAD_TASK_MAX_BYTES": "400"})
+        sec = out[out.index("## Current task"):]
+        self.assertLessEqual(len(sec), 400 + 1)
+        self.assertGreater(len(sec), 300)  # 400 characters, not 200 from bytes
+        # the new name wins when both are set
+        _, out, _ = self.run_hook(env_extra={"TEAMLEAD_TASK_MAX_BYTES": "400",
+                                             "TEAMLEAD_TASK_MAX_CHARS": "700"})
+        sec = out[out.index("## Current task"):]
+        self.assertGreater(len(sec), 600)
+        self.assertLessEqual(len(sec), 700 + 1)
+
+    def test_old_bytes_vars_work_for_primer_and_lessons(self):
+        write(self.p(".claude", "primer.md"), "p" * 5000 + "\n")
+        write(self.p(".claude", "lessons.md"), "l" * 5000 + "\n")
+        _, out, _ = self.run_hook(env_extra={"TEAMLEAD_PRIMER_MAX_BYTES": "800",
+                                             "TEAMLEAD_LESSONS_MAX_BYTES": "600"})
+        self.assertLessEqual(len(self.section(out, "## Primer")), 801)
+        self.assertLessEqual(len(self.section(out, "## Lessons")), 601)
+
+    def test_bad_cap_values_fall_back_to_default(self):
+        write(self.p(".claude", "task.md"), "y" * 20000 + "\n")
+        for var in ("TEAMLEAD_TASK_MAX_CHARS", "TEAMLEAD_TASK_MAX_BYTES"):
+            for bad in ("-5", "abc", "1.5", "", "0"):
+                code, out, _ = self.run_hook(env_extra={var: bad})
+                self.assertEqual(code, 0)
+                sec = out[out.index("## Current task"):]
+                self.assertLessEqual(len(sec), 1000 + 1, (var, bad))
+                self.assertGreater(len(sec), 900, (var, bad))
+                self.assertIn("cut by the hook", sec, (var, bad))
+
+    def test_primer_150_lines_prints_100_and_warns(self):
+        write(self.p(".claude", "primer.md"), "".join("row %d\n" % i for i in range(150)))
+        _, out, _ = self.run_hook()
+        self.assertIn("row 99\n", out)
+        self.assertNotIn("row 100\n", out)
+        self.assertIn("the primer has 150 lines against the rule of 100", out)
+        self.assertIn("archive file", out)
+
+    def test_git_status_limited_to_15_lines(self):
+        self.git_init()
+        for i in range(40):
+            write(self.p("f%02d.txt" % i), "u\n")
+        _, out, _ = self.run_hook()
+        sec = self.section(out, "## git")
+        self.assertEqual(sec.count("?? f"), 15)
+        self.assertIn("+25 more", sec)
+
+    def test_worst_case_total_under_9000_characters(self):
+        self.git_init()
+        write(self.p(".claude", "primer.md"), "".join("%03d " % i + "\u044f" * 200 + "\n" for i in range(120)))
+        write(self.p(".claude", "lessons.md"), "".join("L%02d " % i + "x" * 400 + "\n" for i in range(12)))
+        write(self.p(".claude", "task.md"), "t" * 5000 + "\n")
+        for i in range(40):
+            write(self.p("a_rather_long_untracked_file_name_%02d_" % i + "n" * 60 + ".txt"), "u\n")
         code, out, _ = self.run_hook()
         self.assertEqual(code, 0)
-        sec = out[out.index("## Current task"):]
-        self.assertLess(len(sec.encode("utf-8")), 8000 + 600)
-        self.assertIn("truncated by the hook", sec)
-
-    def test_byte_cap_env_override(self):
-        write(self.p(".claude", "task.md"), "y" * 5000 + "\n")
-        _, out, _ = self.run_hook(env_extra={"TEAMLEAD_TASK_MAX_BYTES": "1000"})
-        sec = out[out.index("## Current task"):]
-        self.assertLess(len(sec.encode("utf-8")), 1000 + 600)
-        self.assertIn("truncated by the hook", sec)
-
-    def test_bad_byte_cap_values_fall_back_to_default(self):
-        write(self.p(".claude", "task.md"), "y" * 20000 + "\n")
-        for bad in ("-5", "abc", "1.5", ""):
-            code, out, _ = self.run_hook(env_extra={"TEAMLEAD_TASK_MAX_BYTES": bad})
-            self.assertEqual(code, 0)
-            sec = out[out.index("## Current task"):]
-            self.assertLess(len(sec.encode("utf-8")), 8000 + 600, bad)
-            self.assertIn("truncated by the hook", sec, bad)
+        for s in ("## Primer", "## Lessons", "## git", "## Current task", "WARNING"):
+            self.assertIn(s, out)
+        print("worst-case output: %d characters" % len(out))
+        self.assertLess(len(out), 9000)
 
     def test_no_python_still_bounded_and_exit_zero(self):
         write(self.p(".claude", "primer.md"), "p" * 100000 + "\n")
         write(self.p(".claude", "task.md"), "y" * 100000 + "\n")
         code, out, _ = self.run_hook(env_extra={"PATH": nopython_path(self.tmp)})
         self.assertEqual(code, 0)
-        self.assertLess(len(out.encode("utf-8")), 30000 + 8000 + 3000)
+        self.assertLess(len(out), 9000)
+
+    def test_no_context_files_exits_zero(self):
+        code, out, _ = self.run_hook()
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "# Session context (teamlead session-context hook)\n")
 
     def test_small_files_unchanged_exact(self):
         write(self.p(".claude", "primer.md"), "PRIMER-LINE\n")
