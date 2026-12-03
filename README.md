@@ -67,7 +67,7 @@ Hooks, agents and slash commands exist only in Claude Code. On claude.ai you can
 upload the core skill, which carries the method without the automation.
 
 ```bash
-tools/build_skill_zip.sh
+tools/build_skill_zip.sh --no-denylist
 ```
 
 This writes `dist/teamlead-skill.zip`. Upload it in the Skills section of the

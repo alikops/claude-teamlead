@@ -2,7 +2,7 @@
 name: teamlead
 description: This skill should be used when the user asks to plan, implement, review, verify or ship a change to an app or website, when work is multi-step or touches money, sign-in, user data, migrations, deploys or schedulers, when coordinating subagents or parallel Claude sessions, or says "act as team lead", "delegate this", "review this before release", "is this done?", "write a brief for an agent", "what mode should this be", or "accept this work". It gives the operating loop of a team lead who delegates execution, accepts work by running it, and reports honestly what was and was not verified.
 metadata:
-  version: 0.1.0
+  version: 0.2.1
 ---
 
 # Team lead loop

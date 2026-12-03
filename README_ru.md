@@ -64,7 +64,7 @@ claude --plugin-dir ./plugins/teamlead
 загрузите его в разделе Skills настроек claude.ai.
 
 ```bash
-tools/build_skill_zip.sh
+tools/build_skill_zip.sh --no-denylist
 ```
 
 Архив появится в `dist/teamlead-skill.zip`. Скрипт сначала прогоняет сторож

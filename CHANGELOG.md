@@ -4,6 +4,10 @@
 
 Start hook budget, primer template, gate history.
 
+- The skill's own metadata version now says 0.2.1 (it still said 0.1.0), and the
+  claude.ai install step builds the zip with `--no-denylist`: without it the
+  build needs the maintainer's private denylist and fails for everyone else.
+
 - Session-start hook: its output budget is in characters, not bytes, and stays
   under about 9,000 characters in total. Reason: Claude Code (since 2.1.89) saves
   hook output over 10,000 characters to a file and gives the session only a
