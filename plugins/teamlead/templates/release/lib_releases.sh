@@ -189,7 +189,11 @@ _required_caps_compose() {
 # nothing to add: touches nothing, status 0. The write is atomic (temp file in the
 # same directory, then rename). Any error: status != 0, the old file intact, the
 # temp file removed. An existing floor path that is not a readable regular file is
-# an error and is never overwritten.
+# an error and is never overwritten. A symbolic link to a readable regular file
+# passes that check (`-f` and `-r` follow links); the rename then replaces the LINK
+# with a regular file holding the old content plus the additions, and the file the
+# link pointed to is left as it was. A dangling link, or a link to a directory, is
+# an error and is left alone.
 record_required_caps() {
     local rel="${1%/}" dir="${2%/}" floor new want have add="" _caps_rest _caps_line
     floor="$dir/.required_caps"
@@ -216,8 +220,10 @@ record_required_caps() {
         rm -f -- "$new"
         return 1
     fi
-    # Plain file over plain file: `mv -f` is atomic and needs no GNU `-T` (the
-    # floor path was checked above to be a regular file or absent).
+    # `mv -f` is an atomic rename and needs no GNU `-T`: the floor path was checked
+    # above to be absent, a regular file, or a link to a regular file (never a
+    # directory or a link to one, which mv would move the file into). A link is
+    # replaced by the new regular file; its target is not written.
     if ! mv -f -- "$new" "$floor"; then
         rm -f -- "$new"
         return 1
@@ -259,15 +265,21 @@ rollback_default_target() {
 }
 
 # rotate_releases RELEASES_DIR CURRENT_LINK KEEP
-# Keeps the KEEP newest releases. Never removes the current release or the
-# rollback target, whatever the sort order says.
+# Keeps the KEEP newest releases. Never removes the current release or either
+# rollback target, whatever the sort order says: the floor-aware default target
+# and the nearest older release that is not .deploy-failed, which is where
+# ROLLBACK_BELOW_FLOOR=1 goes (without a floor file the two are the same). Both
+# are computed the same way whatever ROLLBACK_BELOW_FLOOR is in this environment.
 rotate_releases() {
-    local dir=$1 link=$2 keep=$3 root cur target target_real
+    local dir=$1 link=$2 keep=$3 root cur target target_real bypass bypass_real
     root=$(resolve_dir "$dir") || return 0
     cur=$(resolve_dir "$link" 2>/dev/null) || cur=""
-    target=$(rollback_default_target "$dir" "$link")
+    target=$(ROLLBACK_BELOW_FLOOR="" rollback_default_target "$dir" "$link")
     target_real=""
     [ -z "$target" ] || target_real=$(resolve_dir "$target") || target_real=""
+    bypass=$(ROLLBACK_BELOW_FLOOR=1 rollback_default_target "$dir" "$link")
+    bypass_real=""
+    [ -z "$bypass" ] || bypass_real=$(resolve_dir "$bypass") || bypass_real=""
     releases_newest_first "$dir" | {
         n=0
         while IFS= read -r p; do
@@ -276,6 +288,7 @@ rotate_releases() {
             real=$(resolve_dir "$p") || continue
             [ "$real" != "$cur" ] || continue
             [ "$real" != "$target_real" ] || continue
+            [ "$real" != "$bypass_real" ] || continue
             [ "$(dirname "$real")" = "$root" ] || continue
             rm -rf "$real" && rel_log "rotated out ${p##*/}"
         done

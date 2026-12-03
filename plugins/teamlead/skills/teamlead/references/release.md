@@ -316,7 +316,9 @@ mechanics are in `${CLAUDE_PLUGIN_ROOT}/templates/release/README.md`.
 what its `release_caps` says. An unreadable floor file fails closed, so every release counts as
 below the floor. The automatic rollback inside the deploy script is not stopped by the floor,
 because production is already down; it prints a loud warning when the previous release is below the
-floor. A failed recording is a loud line, not a failed deploy, so add the lines by hand. The floor
+floor. A failed recording is a loud line, not a failed deploy, so add the lines by hand. Deploying
+forward is not floor-checked: a release whose `release_caps` drops a floor capability deploys
+silently. The floor is recorded only through the release script. The floor
 ships as template code with scenario tests in this repository.
 
 **What it leads to.** An emergency rollback cannot quietly take money it cannot deliver on. Cost:

@@ -195,8 +195,8 @@ Entry form: **incident** → rule → `reference`.
 - A `<placeholder>` inside a shell block ran literally on a server. → Commands for the owner are
   complete and run where they are clicked. `data-boundaries.md`
 - The leak guard skipped binary files, and a database dump or a UTF-16 export is how personal data
-  leaves. → Scan binary content too; a file over the size cap is reported NOT SCANNED, never passed
-  silently. `data-boundaries.md`
+  leaves. → Scan binary content too; a file over the size cap (tree mode; binary blobs in staged and range modes) is reported
+  NOT SCANNED, never passed silently. `data-boundaries.md`
 - A push into another region runs no hook on the receiving side. → Range check before the push, push
   into a namespaced ref, reset only the mirror branch, journal each transfer. `data-boundaries.md`
 - Memory outside git carried real references. → Scan memory before any transfer; a finding stops the

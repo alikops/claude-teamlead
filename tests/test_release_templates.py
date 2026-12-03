@@ -696,7 +696,36 @@ class RollbackFloorTests(SandboxCase):
                          str(sb.releases / names[1]))
         p = self._lib(f"rotate_releases '{sb.releases}' '{sb.link}' 1")
         self.assertEqual(p.returncode, 0, out(p))
-        self.assertEqual(sorted(x.name for x in sb.releases.iterdir() if x.is_dir()), [names[1], names[4]])
+        # 000002 is the floor-aware target, 000004 the target of ROLLBACK_BELOW_FLOOR=1
+        self.assertEqual(sorted(x.name for x in sb.releases.iterdir() if x.is_dir()),
+                         [names[1], names[3], names[4]])
+
+    def test_rotation_after_a_floor_raise_keeps_the_bypass_target(self):
+        # KEEP_RELEASES=1: the deploy that raises the floor leaves the previous release
+        # below it. It is the only target of the emergency bypass and must survive.
+        sb = self.sb
+        sb.write_conf(keep=1, extra="RECORD_ROLLBACK_FLOOR=1\n")
+        self.assertOk(sb.deploy("20260101_000001"))
+        sb.commit({"release_caps": "cap_a\n", "release_requires": "cap_a\n"})
+        self.assertOk(sb.deploy("20260101_000002"))
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "cap_a\n")
+        self.assertIn("app_20260101_000001", sb.release_names())
+        p = sb.run("rollback.sh", env={"ROLLBACK_BELOW_FLOOR": "1"})
+        self.assertOk(p)
+        self.assertEqual(sb.live_target(), str(sb.rel("20260101_000001")))
+        # with ROLLBACK_BELOW_FLOOR=1 in the deploy's own environment the
+        # floor-aware target is kept too
+        names = [f"app_20260101_00001{i}" for i in range(1, 5)]
+        for n in names:
+            (sb.releases / n).mkdir()
+        for n in (names[0], names[3]):
+            (sb.releases / n / "release_caps").write_text("cap_a\n")
+        sb.link.unlink()
+        os.symlink(sb.releases / names[3], sb.link)
+        p = self._lib(f"rotate_releases '{sb.releases}' '{sb.link}' 1", env={"ROLLBACK_BELOW_FLOOR": "1"})
+        self.assertEqual(p.returncode, 0, out(p))
+        self.assertEqual(sorted(x.name for x in sb.releases.iterdir() if x.is_dir()),
+                         [names[0], names[2], names[3]])
 
     # --- record_required_caps ---------------------------------------------------
     def _rel_with_requires(self, text, name="app_20260101_000009"):
@@ -742,6 +771,23 @@ class RollbackFloorTests(SandboxCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual((sb.releases / ".required_caps").read_text(), "cap_old\n")
         self.assertFalse((sb.releases / ".required_caps.new").exists())
+
+    def test_record_over_a_symlinked_floor_replaces_the_link_not_its_target(self):
+        # Pins what the comment in record_required_caps says about links.
+        sb = self.sb
+        rel = self._rel_with_requires("cap_new\n")
+        target = sb.root / "managed_caps"
+        target.write_text("cap_old\n")
+        floor = sb.releases / ".required_caps"
+        os.symlink(target, floor)
+        self.assertEqual(self._lib(f"record_required_caps '{rel}' '{sb.releases}'").returncode, 0)
+        self.assertFalse(floor.is_symlink())
+        self.assertEqual(floor.read_text(), "cap_old\ncap_new\n")
+        self.assertEqual(target.read_text(), "cap_old\n")
+        floor.unlink()
+        os.symlink(sb.root / "nowhere", floor)  # dangling: an error, left alone
+        self.assertNotEqual(self._lib(f"record_required_caps '{rel}' '{sb.releases}'").returncode, 0)
+        self.assertTrue(floor.is_symlink())
 
     def test_record_never_overwrites_a_floor_path_that_is_a_directory(self):
         sb = self.sb

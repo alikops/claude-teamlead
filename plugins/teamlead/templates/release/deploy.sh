@@ -22,7 +22,8 @@
 #   9. switch the link atomically, RESTART_CMD, LIVE_CHECK_CMD
 #  10. restart or live check failed: switch back, restart, live-check the old
 #      release too, mark the new directory .deploy-failed, exit non-zero
-#  11. success: rotate old releases (never the current one or the rollback target)
+#  11. success: rotate old releases (never the current one or either rollback
+#      target: the floor-aware one and the one ROLLBACK_BELOW_FLOOR=1 would use)
 #
 # Release names carry a UTC timestamp (a local clock repeats an hour when daylight
 # saving ends, which would put a newer release before an older one).

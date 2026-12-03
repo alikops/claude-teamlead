@@ -12,7 +12,8 @@
 #     "enabled": true,                        (optional, default true)
 #     "commands": ["scripts/deploy.sh"],      (substring match on the command)
 #     "approvalFile": ".claude/release-approval.json",
-#     "maxAgeMinutes": 60
+#     "maxAgeMinutes": 60                     (a positive number; anything else,
+#                                              NaN, Infinity or too large, means 60)
 #   }
 # A guarded command is allowed only if the approval file says verdict "GO",
 # is fresh (created_at within maxAgeMinutes) and its sha equals `git rev-parse
@@ -59,7 +60,9 @@
 # "deploy" in a word without "rollback", and says python3 is required; all
 # others pass. Malformed stdin allows. A malformed config (not JSON, or
 # "commands" that is neither a list nor a string) blocks only commands that
-# contain "deploy" by the same word rule.
+# contain "deploy" by the same word rule. Any unexpected error in the python part
+# after a guarded command matched blocks it (exit 2, the error named), never
+# exit 1, which Claude Code would treat as a non-blocking error.
 set -u
 
 input=""
@@ -202,6 +205,15 @@ if not hits:
     allow()
 at = min(hits)
 
+# From here a guarded command matched. An uncaught exception would exit 1, which
+# Claude Code treats as a non-blocking error: the command would run unchecked.
+def blocked_on_error(kind, value, tb):
+    sys.stderr.write("release-gate: blocked a guarded release command: the gate failed with %s: %s. "
+                     "Fix the gate or its config before running it.\n" % (kind.__name__, value))
+    sys.stderr.flush()
+    os._exit(2)
+sys.excepthook = blocked_on_error
+
 # The repository the guarded command runs in (see the header).
 CD_RE = re.compile(r"(?:^|[;&|(\n])\s*(?:builtin\s+)?(?:cd|pushd)\s+(?:-[LPe@]+\s+)*"
                    r"(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)")
@@ -241,10 +253,20 @@ approval_rel = gate.get("approvalFile") or ".claude/release-approval.json"
 if not isinstance(approval_rel, str):
     block("release-gate: releaseGate.approvalFile in %s must be a string. Fix the config before running a guarded command." % cfg_path)
 approval_path = approval_rel if os.path.isabs(approval_rel) else os.path.join(proj, approval_rel)
-try:
-    max_age = float(gate.get("maxAgeMinutes", 60))
-except Exception:
-    max_age = 60.0
+def max_age_minutes(value, default=60.0):
+    """A positive finite number of minutes (a number or a numeric string) that
+    timedelta can hold; anything else (a bool, NaN, Infinity, 1e300, 0, a negative
+    number, another type) falls back to the default."""
+    if isinstance(value, bool):
+        return default
+    try:
+        value = float(value)
+        timedelta(minutes=value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return value if value > 0 else default
+
+max_age = max_age_minutes(gate.get("maxAgeMinutes", 60))
 
 how = ("Run the deploy-validator agent on the exact candidate SHA and the target environment. "
        "It writes %s only on GO. Do not create or edit that file yourself: a forged approval defeats the check." % approval_rel)

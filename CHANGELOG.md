@@ -14,11 +14,27 @@ Code fixes.
 - Leak guard scans binary files, NUL-containing files and UTF-16 content in every
   mode, and whole binary blobs in `--staged` and range modes. A file over the size
   cap (`--max-file-bytes`, `LEAK_MAX_FILE_BYTES`, 50 MB) is reported NOT SCANNED
-  and exits 1; `.leakignore <glob> unscanned` accepts one. The "skipped" counter
+  and exits 1; `.leakignore <glob> unscanned` accepts the files the glob matches. The cap
+  applies to every file in tree mode and to binary blobs only in `--staged` and range
+  modes; an added text line that holds a NUL (UTF-16 inside a text diff) is scanned
+  the binary way. Stated limits: content added only in a merge commit and removed
+  later in the range, and symlinks in tree mode, are not scanned. The "skipped" counter
   is gone from the summary.
 - Release gate hook: the rollback exemption is narrower. Rollback commands are
   never gated on any path, but a deploy command that only mentions rollback (a log
   file name, an argument, a comment) is gated. The rule is in the hook's header.
+- Release gate hook, no-python3 path: it judges only the command, not the rest of the
+  hook input.
+- Every release template script handles `-h/--help` and refuses unknown or extra
+  arguments with exit 2 before any side effect. `rollback.sh` and `publish_staging.sh`
+  used to act on `--dry-run`.
+- The rollback floor fails closed when no temporary file can be written (old bash).
+- Release rotation keeps both rollback targets: the default one, which holds the floor,
+  and the nearest older release that is not marked failed (where the emergency bypass
+  goes), even with `KEEP_RELEASES=1`.
+- Release gate: a bad `maxAgeMinutes` (not a positive finite number) falls back to 60,
+  and an unexpected error after a guarded command matched blocks the command (exit 2)
+  instead of letting it through.
 - Test harness: the hook tests no longer wait on an attached stdin.
 
 Documentation.

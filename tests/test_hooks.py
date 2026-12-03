@@ -341,6 +341,43 @@ class ReleaseGateTests(TempProject):
         self.approval(sha, age_minutes=90)
         self.assertEqual(self.gate(self.CMD)[0], 0)
 
+    def test_bad_max_age_falls_back_to_60_and_never_crashes(self):
+        # 1e300 and Infinity used to overflow timedelta, NaN to raise: exit 1, which
+        # Claude Code treats as a non-blocking error, so a GO for ANOTHER commit passed.
+        sha = self.git_init()
+        other = ("0" if sha[0] != "0" else "1") + sha[1:]
+        for bad in ("1e300", "Infinity", "-Infinity", "NaN", "-5", "0", '"abc"', "true", "false",
+                    "null", "[]", "1e400"):
+            write(self.p(".claude", "teamlead.json"),
+                  '{"releaseGate": {"commands": ["scripts/deploy.sh"], "maxAgeMinutes": %s}}' % bad)
+            self.approval(other)
+            code, _, err = self.gate(self.CMD)
+            self.assertEqual(code, 2, (bad, err))
+            self.assertIn("different commit", err, bad)
+            self.approval(sha, age_minutes=30)  # fresh by the default 60
+            code, _, err = self.gate(self.CMD)
+            self.assertEqual(code, 0, (bad, err))
+            self.approval(sha, age_minutes=61)  # stale by the default 60
+            code, _, err = self.gate(self.CMD)
+            self.assertEqual(code, 2, (bad, err))
+            self.assertIn("stale", err, bad)
+
+    def test_unexpected_error_after_a_match_blocks(self):
+        # Any crash after a guarded command matched must block (exit 2), not exit 1.
+        sha = self.git_init()
+        self.config()
+        self.approval(sha)
+        with open(GATE) as f:
+            src = f.read()
+        anchor = 'approval_rel = gate.get("approvalFile") or ".claude/release-approval.json"\n'
+        self.assertEqual(src.count(anchor), 1)
+        broken = os.path.join(self.tmp, "release-gate-broken.sh")
+        write(broken, src.replace(anchor, 'raise RuntimeError("injected")\n' + anchor))
+        code, _, err = run(broken, stdin=self.stdin(self.CMD), project=self.proj)
+        self.assertEqual(code, 2, err)
+        self.assertIn("RuntimeError", err)
+        self.assertEqual(run(broken, stdin=self.stdin("ls -la"), project=self.proj)[0], 0)
+
     def test_wrong_sha_blocks(self):
         sha = self.git_init()
         self.config()

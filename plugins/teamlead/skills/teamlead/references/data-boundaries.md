@@ -250,13 +250,25 @@ usually leaves.
 - **`--staged` and range modes** read added lines from git's diff. When git calls a changed file
   binary, it prints no lines, so the guard scans the whole post-image of that file instead: the
   staged version for `--staged`, and each commit's version for every commit in a range. A file added
-  and replaced inside the range is still found.
+  and replaced inside the range is still found. An added line of a text patch that holds a NUL byte
+  (for example UTF-16 content inside a file git diffs as text) gets the same binary views and is
+  reported as `path:(binary)`.
 - **A file over the size cap is never read.** It is reported as NOT SCANNED and the run exits 1.
-  The cap is `--max-file-bytes` or `LEAK_MAX_FILE_BYTES`, 50 MB by default. A file that cannot be
-  read is reported the same way. To accept one such file on purpose, add its path and the rule id
-  `unscanned` to `.leakignore`: `assets/big.db unscanned`.
-- **Limit.** Non-ASCII denylist words stored in a legacy 8-bit encoding (neither UTF-8 nor UTF-16)
-  are not detected. ASCII patterns are found in any encoding.
+  The cap is `--max-file-bytes` or `LEAK_MAX_FILE_BYTES`, 50 MB by default. In tree mode it applies
+  to every file. In `--staged` and range modes it applies to binary blobs only: the added lines of a
+  text patch are scanned whatever the file's size (git itself treats a file over
+  `core.bigFileThreshold`, 512 MB by default, as binary). A file that cannot be read is reported the
+  same way. To accept one on purpose, add its path and the rule id `unscanned` to `.leakignore`:
+  `assets/big.db unscanned`. The entry is a glob: `*.db unscanned` accepts every matching file, and
+  `<glob> *` accepts NOT SCANNED too.
+- **Cost.** Scanning a large binary takes time and memory, roughly 20 seconds and 0.8 GB per 50 MB
+  on a laptop. Lowering the cap trades coverage for speed.
+- **Limits.**
+  - Non-ASCII denylist words stored in a legacy 8-bit encoding (neither UTF-8 nor UTF-16) are not
+    detected. ASCII patterns are found in any encoding.
+  - Content added only in a merge commit and removed later in the same range is not scanned: per
+    commit, only non-merge commits are scanned (the range as a whole still is).
+  - Symlinks are skipped in tree mode.
 - **Stray matches.** Random binary data, such as images and fonts, can produce email-like strings
   by chance, about four per 50 MB of random bytes. Accept them per file with
   `.leakignore <glob> <rule-id>`. Never switch binaries off to make the noise go away.
@@ -281,7 +293,7 @@ The glob matches the path relative to the root (shell-style, with `fnmatch`). Us
 exceptions, such as a localisation file that must contain non-Latin text (`README_xx.md cyrillic`).
 Keep exceptions narrow and named by rule; a blanket `*` hides everything in those files. The rule ids
 are `email`, `ipv4`, `secret`, `private-key`, every id you gave a denylist rule, and `unscanned`, which
-accepts one file that is over the size cap or unreadable.
+accepts the files its glob matches that are over the size cap or unreadable.
 
 ### Output and exit codes
 
@@ -307,5 +319,6 @@ Anything other than 0 stops a gate. Exit 2 is never "clean".
    exit 1 (the history still carries it). A later range that starts after the removal exits 0.
 5. Commit a small binary file that contains an email on a non-documentation domain, then one that is
    UTF-16 encoded; run `<base>..<head>`; expect exit 1 and `path:(binary)` findings.
-6. Run with `--max-file-bytes 10` over a larger file; expect exit 1 and NOT SCANNED. Add
-   `<path> unscanned` to `.leakignore`; expect exit 0.
+6. In tree mode, run with `--max-file-bytes 10` over a larger file; expect exit 1 and NOT SCANNED.
+   Add `<path> unscanned` to `.leakignore`; expect exit 0. (In `--staged` and range modes the cap
+   applies to binary blobs only.)

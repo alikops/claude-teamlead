@@ -158,7 +158,8 @@ gated**: it is the emergency path.
 entering a public repository or crossing a data boundary. It finds emails, IPv4
 addresses, credentials by shape, private-key headers, and the words in your own
 private denylist, which lives outside the repository. It scans binary files and
-UTF-16 text too, and a file over the size cap is reported as not scanned, never
+UTF-16 text too, and a file over the size cap (every file in tree mode, binary
+files in staged and range modes) is reported as not scanned, never
 passed. It runs on a tree, on the
 staged lines (commit hook), or on a commit range (before sending code anywhere),
 and it never prints a full match. It needs only Python 3.8 and the standard

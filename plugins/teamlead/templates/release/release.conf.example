@@ -16,7 +16,7 @@ RELEASES_DIR=/srv/myapp/releases         # snapshots live here: <prefix>_<YYYYMM
 CURRENT_LINK=/srv/myapp/current          # symlink to the live release (your service runs from it)
 RELEASE_BRANCH=main                      # deploy refuses on any other branch
 RELEASE_PREFIX=myapp                     # directory name prefix (default: release)
-KEEP_RELEASES=5                          # newest N kept; current and rollback target are never removed
+KEEP_RELEASES=5                          # newest N kept; current and both rollback targets are never removed
 # SHARED_DIRS="node_modules uploads"     # paths symlinked from APP_DIR into each release (must not be in git)
 
 # --- Rollback floor (capability floor) ----------------------------------------

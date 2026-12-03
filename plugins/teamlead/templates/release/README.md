@@ -42,7 +42,8 @@ branch during someone else's validation, a guard hook nobody had installed.
 | A failed release is never a rollback target | `rollback_default_target`; explicit targets are refused too |
 | A rollback never lands on a release below the rollback floor (see below) | `rollback_default_target` skips it, `rollback.sh` refuses a named one before the link moves |
 | "Previous" means older by the timestamp in the directory name, not by mtime | `releases_newest_first` |
-| The current release and the rollback target (the floor-aware one) are never rotated away | `rotate_releases` |
+| The current release and both rollback targets are never rotated away: the floor-aware default and the nearest older release that is not `.deploy-failed` (where `ROLLBACK_BELOW_FLOOR=1` goes) | `rotate_releases` |
+| Asking a script for its usage, or giving it an unknown option or an extra argument, changes nothing | Argument checks at the top of every script, before config, lock, git or checks (see "Arguments") |
 | One releaser at a time; a foreign lock refuses, a stale lock is shown but never auto-broken | `release_lock.sh`, `lib_release_lock.sh` |
 | A lock taken by a script is released on any exit, including failures and interrupts | The library owns the single EXIT trap |
 | Having the same default name does not make a session "own" the lock | Only an explicit `RELEASE_LOCK_SESSION` counts |
@@ -73,10 +74,26 @@ change when daylight saving does. `RELEASE_TS=YYYYMMDD_HHMMSS` overrides it
 (used by tests and by pipelines that want a fixed name; give it in UTC too).
 Without it, two deploys in the same second wait a second instead of colliding.
 
-`deploy.sh` takes no arguments. `-h` or `--help` prints the usage and exits 0;
-any other argument (a `--dry-run`, for example) is refused with exit 2 before
-anything happens. `../install_hooks.sh` accepts `--check` only, with the same
-`-h`/`--help` and refusal of anything else.
+## Arguments
+
+Every script checks its arguments first, before it reads `release.conf`, takes the
+lock, runs git or runs a check. `-h` or `--help` prints the usage and exits 0
+(`deploy.sh` and `../install_hooks.sh` look at the first argument, the others at
+every argument). Anything the script does not accept is refused with exit 2 and
+nothing is done: `rollback.sh NAME --dry-run` must not become a real rollback, and
+`release_lock.sh take s a --dry-run` must not take the lock.
+
+| Script | Accepts | Refused with exit 2 |
+|---|---|---|
+| `deploy.sh` | no argument | any argument |
+| `rollback.sh` | one release name or absolute path, or none | an option (`-...`), a second argument |
+| `publish_staging.sh` | one ref, or none | an option, a second argument |
+| `release_lock.sh` | `show`, `holder`, `take <session> <action>`, `release <session>`, `break --owner-approved` | an unknown command (exit 2, it used to be 1), an extra argument, a session or action that starts with `-`, any other option to `break` |
+| `check_service_live.sh` | `[RELEASE_DIR] [TIMEOUT_SEC]` | an option, a third argument, a `TIMEOUT_SEC` that is not a whole number of seconds |
+| `../install_hooks.sh` | `--check`, or none | anything else |
+
+A refusal for another reason keeps its exit 1: a busy lock, `take` or `release`
+without its names, `break` without `--owner-approved`.
 
 ## Configuration
 
@@ -196,6 +213,10 @@ a comment:
   Turn it on only in the environment where products are sold or data is committed.
 - The automatic rollback in `deploy.sh` is not stopped by the floor, because
   production is already down. It warns loudly when the previous release is below it.
+- Rotation keeps both rollback targets: the floor-aware default and the nearest older
+  release that is not `.deploy-failed`, which the bypass would use. So even with
+  `KEEP_RELEASES=1` the release left just below a freshly raised floor survives.
+  Without a floor file the two are the same release.
 - To lift the floor by hand, edit `.required_caps` (remove lines only once nothing sold
   or written needs them). No database or network is needed, so rollback keeps working
   when they are down.
