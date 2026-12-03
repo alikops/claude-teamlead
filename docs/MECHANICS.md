@@ -117,12 +117,16 @@ raises the working mode.
 [Deploy from a clean shell](#deploy-from-a-clean-shell) ·
 [Active checks after a deploy](#active-checks-after-a-deploy) ·
 [Rollback to the last working release](#rollback-to-the-last-working-release) ·
+[The rollback floor](#the-rollback-floor) ·
+[The pre-release flow stand holds no production secrets](#the-pre-release-flow-stand-holds-no-production-secrets) ·
 [Promises match code](#promises-match-code) ·
 [Auditing the release process](#auditing-the-release-process)
 
 **Data boundaries**
 [Rule zero](#rule-zero) ·
 [Three scan modes](#three-scan-modes) ·
+[Binary files are scanned](#binary-files-are-scanned) ·
+[Sending code by push](#sending-code-by-push) ·
 [Synthetic data that is recognisably fake](#synthetic-data-that-is-recognisably-fake) ·
 [Session memory lives outside git](#session-memory-lives-outside-git) ·
 [Backups: allowlist, own key, fail closed](#backups-allowlist-own-key-fail-closed) ·
@@ -143,6 +147,7 @@ raises the working mode.
 
 **Risky surfaces**
 [Payments and access](#payments-and-access) ·
+[An optional commit gate for payment files](#an-optional-commit-gate-for-payment-files) ·
 [Asynchronous jobs](#asynchronous-jobs) ·
 [Contracts and databases](#contracts-and-databases) ·
 [People's data and backups checklist](#peoples-data-and-backups-checklist) ·
@@ -1076,13 +1081,37 @@ raises the working mode.
 
 **Problem.** After an automatic rollback, the "second from the top" release was the current one and a manual rollback refused "already current".
 
-**How it works.** The rollback goes to the nearest release older than the current one that actually worked. A directory marked `.deploy-failed` is never a target, even when named explicitly. It reverts code only; files kept outside git have their own revert.
+**How it works.** With no argument the rollback goes to the nearest release older than the current one that actually worked and holds the rollback floor. A failed or below-floor release is never a default target. A directory marked `.deploy-failed` is never a target even when named explicitly, and a named below-floor target is refused before the link moves unless `ROLLBACK_BELOW_FLOOR=1`. It reverts code only; files kept outside git have their own revert.
 
 **What it leads to.** A rollback you can trust in a bad moment.
 
 **How to verify.** In a sandbox, mark the latest release failed and run the rollback: the target skips it.
 
 **Lives in.** [release.md]; [templates/release/rollback.sh], [templates/release/lib_releases.sh].
+
+### The rollback floor
+
+**Problem.** A release adds a product sold through a store, and an emergency rollback goes to the release before it. That release does not know the product, so a buyer could pay and the old code would deliver nothing.
+
+**How it works.** Each release ships `release_caps` (what it can do) and `release_requires` (what must exist from it on). The server keeps `.required_caps` beside the release directories, and a release that lacks a line of it is below the floor. With `RECORD_ROLLBACK_FLOOR=1` the deploy script appends the release's requirements to the floor after a passing live check. `ROLLBACK_BELOW_FLOOR=1` is the emergency bypass, with the owner's word. Capability names are a convention that nothing checks, an unreadable floor fails closed, and the automatic rollback inside the deploy script is not stopped by the floor but warns loudly. The manual lift has an order: withdraw the product from the catalogue, check nothing still needs the capability, then remove its lines.
+
+**What it leads to.** An emergency rollback cannot quietly take money it cannot deliver on. The cost is two small files per release and a decision about when to lift a floor. It ships as template code with scenario tests. The team's own release script has carried the same mechanism in production since it began selling a product in a store; it was built before any incident, from the hazard alone.
+
+**How to verify.** `python3 -m unittest tests.test_release_templates.RollbackFloorTests`; in a sandbox, name a capability the previous release lacks in `.required_caps` and run the rollback: it refuses before the link moves.
+
+**Lives in.** [release.md]; [templates/release/lib_releases.sh], [templates/release/rollback.sh], [templates/release/deploy.sh], [templates/release/release.conf.example]; mechanics in [templates/release/README.md].
+
+### The pre-release flow stand holds no production secrets
+
+**Problem.** A scripted user flow on staging needs sign-in and sometimes a payment step. A stand that reads the production environment file to get them can reach production data and real payment keys.
+
+**How it works.** The stand gets throwaway credentials and the provider's test keys, passed into its own process only. It refuses to start unless its database is the staging database, and it prints which checks it skips, so a green run is not read as covering them.
+
+**What it leads to.** A red flow is a trustworthy blocker and the check cannot damage production. The stand needs its own test accounts.
+
+**How to verify.** Point the stand at the production database name: it refuses before any request. Search its output and process environment for a production key: nothing.
+
+**Lives in.** [release.md]; the payments rule in [surface-checklists.md].
 
 ### Promises match code
 
@@ -1133,6 +1162,30 @@ raises the working mode.
 **How to verify.** Stage a line with a forbidden pattern: the commit is refused. Apply a patch containing one with `git am`: refused. Run tree mode in the wrong directory: exit 2, not "clean".
 
 **Lives in.** [data-boundaries.md]; [scripts/check_leaks.py], [templates/git-hooks/pre-commit], [templates/git-hooks/pre-applypatch], [templates/git-hooks/pre-merge-commit].
+
+### Binary files are scanned
+
+**Problem.** A guard that skips binary and large files lets through the usual carriers of personal data: a database dump, an archive, a UTF-16 export.
+
+**How it works.** In tree mode a file with a NUL byte is scanned as UTF-8 text and as UTF-16 (both byte offsets, and big-endian when there is a byte-order mark or alternating NULs). In `--staged` and range modes, when git calls a changed file binary, the whole post-image is scanned (the staged version, or each commit's version in a range). A file over the cap (`--max-file-bytes` or `LEAK_MAX_FILE_BYTES`, 50 MB by default) is reported NOT SCANNED and the run exits 1; accept one on purpose with `.leakignore <glob> unscanned`. Findings print as `path:(binary): [rule] <masked>`. Non-ASCII words in legacy 8-bit encodings are not detected, and random binary data can produce stray email-like matches (about four per 50 MB), which are accepted per file, never by switching binaries off.
+
+**What it leads to.** A dump or an export no longer passes as "skipped". The cost is scan time on large files and a few per-file exceptions.
+
+**How to verify.** `python3 -m unittest tests.test_check_leaks`; commit a small binary with an email inside, and a UTF-16 one: the range scan exits 1 with `path:(binary)` findings. Run with `--max-file-bytes 10` over a larger file: exit 1 and NOT SCANNED.
+
+**Lives in.** [data-boundaries.md]; [scripts/check_leaks.py]; tests in [tests/test_check_leaks.py].
+
+### Sending code by push
+
+**Problem.** A push into another repository runs no commit hook on the receiving side, so the sender's range check is the only gate. A transfer that skipped it crossed the line with nothing to stop it.
+
+**How it works.** Scan the range `<base>..<head>` first (exit 0 required). Push into a namespaced ref, `refs/remotes/<source>/<branch>`, not a branch. On the receiver verify the SHA, the target branch and the path, then reset only the receiving mirror branch, which destroys any commit made on it, so protect that branch with a hook. Never `--no-verify` or force-push past a refusal. Journal each transfer: time from a command, range, SHA, who approved.
+
+**What it leads to.** Every transfer has a scan result, a SHA and a person behind it. The cost is three commands and a journal line.
+
+**How to verify.** Put a forbidden pattern in a commit of the range: the scan stops the transfer before the push. The journal's SHA equals the mirror branch's.
+
+**Lives in.** [data-boundaries.md], [git-and-sessions.md]; scanned by [scripts/check_leaks.py].
 
 ### Synthetic data that is recognisably fake
 
@@ -1332,6 +1385,18 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Lives in.** [surface-checklists.md]; audited by [agents/payment-auditor.md].
 
+### An optional commit gate for payment files
+
+**Problem.** A change to payment code can be committed with no audit. The team ran a commit gate for it. It is described here and not shipped as code.
+
+**How it works.** The gate recognised `git commit` after shell parsing (wrappers, `-C`, `cd`, `bash -c`), worked out what the commit would take (the index plus a `git add` in the same command, `-a`, or only the paths of `commit -- <paths>`, with renames detected), and matched payment files by path pattern. For a mixed file it counted only diffs whose lines match payment words. It required an audit tag and failed open, with a visible message, on a parser error of its own. Testing found that the tag was searched in the whole command, so an `echo` or a comment carrying it passed, that a tag inside a `-F` message file was blocked by mistake, and that variables or another interpreter get past it. The agent writes the tag itself, so it proves intent, not an audit. A better design reads the real message in a `commit-msg` hook, or binds an auditor's verdict file to the index tree (`git write-tree`).
+
+**What it leads to.** A speed bump in front of unaudited payment commits, like the release gate. The cost is a project list of payment paths and words.
+
+**How to verify.** In a sandbox repository, commit a payment path with and without the tag, with `-a`, with `-- <path>`, and with the tag only in an `echo`: the last one shows the weakness.
+
+**Lives in.** [surface-checklists.md] ("An optional commit gate for payment files"); the audit itself is [agents/payment-auditor.md].
+
 ### Asynchronous jobs
 
 **Problem.** Long calculations fail only under repetition and restart: two workers start one job, a lock is never freed after a crash, a detached process dies with the service, a timer fires twice.
@@ -1432,13 +1497,13 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 ### Hook: release gate
 
-**Problem.** An early gate was a prefix the agent typed itself, so it proved only intent, and it did not exist on machines where the hook file was missing. A session spent an hour believing it was fake, then it stopped a deploy.
+**Problem.** The gate the team ran parsed the shell command (wrappers, `bash -c`, `ssh`, `cd`, subshells) and blocked the deploy script unless the command carried a marker variable. A marker anywhere in the line passed, so it proved intent, not validation. It also did not exist on machines where the hook file was missing. A session spent an hour believing it was fake, then it stopped a deploy.
 
-**How it works.** On PreToolUse for Bash, a command containing a configured pattern (`releaseGate.commands`, substring match) runs only if `.claude/release-approval.json` says `"verdict": "GO"`, is younger than `maxAgeMinutes` (default 60), and its `sha` equals `git rev-parse HEAD` of the repository the command runs in: the session's working directory, moved by a `cd`/`pushd DIR` earlier on the command line, then by a directory written in front of the pattern (`bash /srv/app/scripts/deploy.sh` is checked against `/srv/app`). Commands run on another machine (ssh) or through a wrapper script are not followed. Commands containing `rollback` are never gated. It is off in the template.
+**How it works.** On PreToolUse for Bash, a command containing a configured pattern (`releaseGate.commands`, substring match) runs only if `.claude/release-approval.json` says `"verdict": "GO"`, is younger than `maxAgeMinutes` (default 60), and its `sha` equals `git rev-parse HEAD` of the repository the command runs in: the session's working directory, moved by a `cd`/`pushd DIR` earlier on the command line, then by a directory written in front of the pattern (`bash /srv/app/scripts/deploy.sh` is checked against `/srv/app`). Commands run on another machine (ssh) or through a wrapper script are not followed. Rollback commands are never gated, on any path, while a deploy command that only mentions rollback (in a log file name, an argument or a comment) is gated; the exact rule is in the hook's header comment. It is off in the template. The approval file with SHA and freshness is this plugin's stricter design: it is tested in this repository, and the team did not run it in production.
 
 **What it leads to.** An agent cannot deploy by accident. It is a speed bump, not a security boundary: an agent could forge the file or run the script another way, and a person at a terminal can always deploy. The real gate is inside the release script, and a fresh validation is needed after any new commit.
 
-**How to verify.** With the gate enabled, run the deploy command with no approval, with a GO for another SHA, with a stale GO, and with `rollback`: the first three are blocked and the last runs; `python3 -m unittest tests.test_hooks.ReleaseGateTests`.
+**How to verify.** With the gate enabled, run the deploy command with no approval, with a GO for another SHA, with a stale GO, and with a rollback command: the first three are blocked and the last runs; `python3 -m unittest tests.test_hooks.ReleaseGateTests`.
 
 **Lives in.** [hooks/release-gate.sh], [hooks/hooks.json]; written by [agents/deploy-validator.md]; tested in [tests/test_hooks.py]; rationale in [release.md].
 
@@ -1458,7 +1523,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** A deploy by an agent "from inertia" skips an independent look, and a release shipped a change nobody reviewed because the branch moved mid-check.
 
-**How it works.** Given a candidate SHA, a target and the live release, it checks range (with authors), pin and clean tree (of the checkout the deploy runs from, because the release gate compares the approval with that checkout's HEAD), leak guard on tree and range, full tests inside a `git archive` snapshot, migrations, configuration, static asset versions, release lock, rollback target, and project items. It returns GO or NO-GO with evidence, writes `.claude/release-approval.json` only on GO (time from `date -u`), and deletes an older approval on NO-GO. It never deploys.
+**How it works.** Given a candidate SHA, a target and the live release, it checks in a fixed order and stops at the first blocker: range (other sessions' commits listed apart), pin and clean tree of the checkout the deploy runs from, diff content and leak guard on tree and range, full tests inside a `git archive` snapshot with the release script's own command in a clean environment (a truncated run gives no verdict), the linter, environment key names compared between staging and production (names only), protected files, migrations and schema (explicit yes), static asset versions and a rebuilt front-end bundle, release lock, rollback and live-check scripts and a rollback target that holds the floor, manual steps outside the repository, the scripted user flow on staging (red is a blocker), and project items. It returns GO or NO-GO with evidence, writes `.claude/release-approval.json` only on GO (time from `date -u`), and deletes an older approval on NO-GO. It never deploys. The team's validator was an agent without write tools that reported in the chat (checklist, blockers, warnings, a verdict line, the next step). The approval file, the SHA pin, the lock check, "NOT RUN counts as failure" and the preflight command are this plugin's stricter design, tested here and not run in production by the team.
 
 **What it leads to.** A second pair of eyes at the point of no return. The full suite runs several times for one SHA; queue those runs on a small machine.
 
@@ -1470,7 +1535,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** Green tests do not see double grants, forged callbacks or a code consumed on an error.
 
-**How it works.** A read-only audit of the whole path (request, provider call, notification, grant, entitlement read, revoke) against an 11-item checklist: server-side confirmation with the signature verified first, return page not trusted, idempotent grant, same free path, reconcile, idempotent revoke, server-side amounts, separate test and live keys, no personal data in logs, failure behaviour, shown prices matching the charge. It returns PASS or FAIL with findings; after fixes, a delta audit.
+**How it works.** A read-only audit of the whole path (request, provider call, notification, grant, entitlement read, revoke) against an 11-item checklist: server-side confirmation with the signature verified first, return page not trusted, idempotent grant, same free path, reconcile, idempotent revoke, server-side amounts, separate test and live keys, no personal data in logs, failure behaviour, shown prices matching the charge. The project lists its payment trigger files in its `CLAUDE.md`. It returns PASS or FAIL with findings; after fixes, a delta audit.
 
 **What it leads to.** Money defects found before merge. A top-tier model's time.
 
@@ -1542,7 +1607,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** Private data entered code, fixtures and plans without anyone copying a database, and a shell-based guard silently failed on one platform.
 
-**How it works.** A Python 3.8 script using only the standard library, with Unicode-correct regular expressions. It finds emails (except documentation domains), IPv4 addresses (except loopback and documentation ranges), credentials by shape, private-key headers and denylist entries. It scans the tree (default), `--staged` added lines, or a `<base>..<head>` range, skips files over 2 MiB and binaries, and prints each finding as `path:line: [rule] <first characters>...(len N)` (at most two characters, never more than half of the match), never the full match. Exit 0 is clean, 1 findings, 2 a configuration or usage error, which is never "clean".
+**How it works.** A Python 3.8 script using only the standard library, with Unicode-correct regular expressions. It finds emails (except documentation domains), IPv4 addresses (except loopback and documentation ranges), credentials by shape, private-key headers and denylist entries. It scans the tree (default), `--staged` added lines, or a `<base>..<head>` range, scans binary files too (UTF-8 and UTF-16 views), reports a file over the size cap as NOT SCANNED with exit 1, and prints each finding as `path:line: [rule] <first characters>...(len N)` (at most two characters, never more than half of the match), never the full match. Exit 0 is clean, 1 findings, 2 a configuration or usage error, which is never "clean".
 
 **What it leads to.** The same check at commit, before sending and in the release. A missing denylist is an error unless you pass `--no-denylist`.
 
@@ -1578,7 +1643,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** Deploying the working tree ships unreviewed edits, test runs depend on the operator's shell, and a failed start leaves production on a broken release.
 
-**How it works.** Config-driven (`release.conf`). It checks the branch and clean tree, installs git hooks, runs the leak guard on the tree, requires the tools, takes or continues the release lock, pins the SHA and extracts `git archive` into a new timestamped directory, runs tests inside it with unset variables, runs the bootstrap on the new release while the old link is live, switches the link atomically, restarts and live-checks, and on any failure switches back, restarts, live-checks the old release and marks the new directory `.deploy-failed`. On success it rotates old releases. It takes no arguments: `-h/--help` prints the usage and anything else is refused with exit 2 before any side effect.
+**How it works.** Config-driven (`release.conf`). It checks the branch and clean tree, installs git hooks, runs the leak guard on the tree, requires the tools, takes or continues the release lock, pins the SHA and extracts `git archive` into a new timestamped directory, runs tests inside it with unset variables, runs the bootstrap on the new release while the old link is live, switches the link atomically, restarts and live-checks, and on any failure switches back, restarts, live-checks the old release and marks the new directory `.deploy-failed`. With `RECORD_ROLLBACK_FLOOR=1`, after a passing live check it records the rollback floor, and its automatic rollback warns loudly when the previous release is below the floor. On success it rotates old releases. It takes no arguments: `-h/--help` prints the usage and anything else is refused with exit 2 before any side effect.
 
 **What it leads to.** The new release is live and proven or the old one is. Minutes of gates. Fill in your own commands; the template does not guess them.
 
@@ -1590,7 +1655,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** In an emergency a rollback must work even when the lock is held by a crashed session or its repository is unreachable.
 
-**How it works.** With no argument it goes to the nearest older release that is not marked failed; with an argument it still refuses a failed one or the current one. It does not take or read the release lock, and prints "Rollback complete" and exits 0 only after the live check passes.
+**How it works.** With no argument it goes to the nearest older release that is not marked failed and holds the rollback floor; with an argument it still refuses a failed one, the current one, or one below the floor (unless `ROLLBACK_BELOW_FLOOR=1`). The release list marks `[BELOW FLOOR]`, and when every older release is below the floor the refusal says so. It does not take or read the release lock, and prints "Rollback complete" and exits 0 only after the live check passes.
 
 **What it leads to.** An emergency path that does not wait. It can race a running deploy, so do not use it mid-deploy unless the deploy is the problem.
 
@@ -1638,7 +1703,7 @@ If you do not ship a mobile app, skip this group. Principles apply to any native
 
 **Problem.** Release order, the rollback target and config loading must be identical in deploy, rollback and the live check, and a modification time changes on a copy or restore.
 
-**How it works.** `lib_releases.sh` is sourced by the scripts and orders releases by the timestamp in the directory name (`<prefix>_<YYYYMMDD>_<HHMMSS>`), never by mtime, treats `.deploy-failed` directories as unusable targets, avoids `readlink -f` (not on stock macOS) and loads `release.conf`. `release.conf.example` lists every project-specific setting (paths, branch, tools, test, bootstrap and restart commands, live checks, lock repository, staging).
+**How it works.** `lib_releases.sh` is sourced by the scripts and orders releases by the timestamp in the directory name (`<prefix>_<YYYYMMDD>_<HHMMSS>`), never by mtime, treats `.deploy-failed` directories as unusable targets, answers the rollback floor questions (`release_missing_caps`, `record_required_caps`), avoids `readlink -f` (not on stock macOS) and loads `release.conf`. `release.conf.example` lists every project-specific setting (paths, branch, tools, test, bootstrap and restart commands, live checks, lock repository, staging).
 
 **What it leads to.** One copy of the rules, one behaviour. You copy and edit the example for your project.
 

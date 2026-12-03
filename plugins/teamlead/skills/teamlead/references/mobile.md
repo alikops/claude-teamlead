@@ -274,6 +274,8 @@ crash reports for 30 seconds after boot. Tell the owner before starting somethin
 - Keep different product groups in different offerings (one-time items and subscriptions).
 - Do not guess a deferred "ask to buy" state from customer info when two purchases are pending.
 - The price shown comes from the store, in the store's currency; do not convert it yourself.
+- A rollback of the server must not land on a release that does not know a product already on sale
+  in the store; the rollback floor prevents that (`release.md`, "The rollback floor").
 
 ## Build machine and cloud sessions
 

@@ -35,6 +35,28 @@ STALE_SEC=${RELEASE_LOCK_STALE_SEC:-7200}
 die() { echo "[release-lock] $*" >&2; exit 1; }
 say() { echo "[release-lock] $*"; }
 
+# Arguments are checked before the lock repository or git is touched: -h/--help
+# prints the usage (exit 0); an unknown command or option, or an extra argument,
+# is refused with exit 2 ("take s a --dry-run" must not take the lock).
+usage() { echo 'usage: release_lock.sh show | holder | take "<session>" "<action>" | release "<session>" | break --owner-approved'; }
+bad_args() { usage >&2; echo "[release-lock] $*; nothing was done" >&2; exit 2; }
+for a in "$@"; do
+    case "$a" in -h|--help) usage; exit 0 ;; esac
+done
+case "${1:-show}" in
+    show|holder) [ $# -le 1 ] || bad_args "too many arguments" ;;
+    take|release)
+        [ $# -le $([ "$1" = take ] && echo 3 || echo 2) ] || bad_args "too many arguments"
+        case "${2:-}" in -*) bad_args "unknown option \"$2\"" ;; esac
+        case "${3:-}" in -*) bad_args "unknown option \"$3\"" ;; esac
+        ;;
+    break)
+        [ $# -le 2 ] || bad_args "too many arguments"
+        case "${2:-}" in ''|--owner-approved) ;; *) bad_args "unknown option \"$2\"" ;; esac
+        ;;
+    *) bad_args "unknown command \"$1\"" ;;
+esac
+
 if [ -z "${RELEASE_LOCK_REPO:-}" ]; then
     SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     conf=${RELEASE_CONF:-$SELF_DIR/release.conf}

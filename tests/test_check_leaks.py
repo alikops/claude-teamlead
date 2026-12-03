@@ -136,11 +136,11 @@ class TestGeneric(Base):
         self.assertIn("a.txt:4: [private-key]", out)
         self.assertNotIn("a.txt:5", out)
 
-    def test_binary_skipped(self):
+    def test_binary_is_scanned_not_skipped(self):
         self.write("b.bin", b"\0\0" + EMAIL.encode(), mode="wb")
         rc, out = self.run_guard("--no-denylist")
-        self.assertEqual(rc, 0, out)
-        self.assertIn("1 skipped", out)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("b.bin:(binary): [email]", out)
 
     def test_long_single_line_is_scanned_in_linear_time(self):
         # A minified bundle or source map is one long line. The email rule used to
@@ -374,6 +374,194 @@ class TestGitModes(Base):
         self.assertEqual(rc, 1, out)
         self.assertIn("untracked.txt:1", out)
         self.assertNotIn("secret.txt", out)
+
+
+class TestBinary(Base):
+    BLOB = b"\x00\x01SQLite\x00\x00" + EMAIL.encode() + b"\x00\xff\xfe"
+
+    def test_tree_binary_email_found_and_masked(self):
+        self.write("dump.db", self.BLOB, mode="wb")
+        rc, out = self.run_guard("--no-denylist")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("dump.db:(binary): [email]", out)
+        self.assertNotIn(EMAIL, out)
+        self.assertNotIn("zorblax@c", out)
+
+    def test_clean_binary_exits_0(self):
+        self.write("img.bin", bytes(range(256)) * 4 + SAFE_EMAIL.encode(), mode="wb")
+        rc, out = self.run_guard("--no-denylist")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 files scanned", out)
+
+    def test_utf16_with_bom_found(self):
+        self.write("export.txt", (u"\ufeff" + u"mail: " + EMAIL + u"\n").encode("utf-16"), mode="wb")
+        rc, out = self.run_guard("--no-denylist")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("export.txt:(binary): [email]", out)
+        self.assertNotIn(EMAIL, out)
+
+    def test_utf16_without_bom_both_endians_and_offsets(self):
+        self.write("le.dat", b"\x01" + EMAIL.encode("utf-16-le"), mode="wb")
+        self.write("be.dat", EMAIL.encode("utf-16-be"), mode="wb")
+        rc, out = self.run_guard("--no-denylist")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("le.dat:(binary): [email]", out)
+        self.assertIn("be.dat:(binary): [email]", out)
+
+    def test_utf16_denylist_word_non_ascii(self):
+        deny = self.denylist(CYR + "\n")
+        self.write("w.txt", (u"\ufeff" + CYR + u"\n").encode("utf-16"), mode="wb")
+        rc, out = self.run_guard("--denylist", deny)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("w.txt:(binary): [deny]", out)
+        self.assertNotIn(CYR, out)
+
+    def test_staged_binary_found(self):
+        self.init_git()
+        self.write("a.txt", "base\n")
+        self.commit_all("base")
+        self.write("dump.db", self.BLOB, mode="wb")
+        self.git("add", "dump.db")
+        rc, out = self.run_guard("--staged", "--no-denylist")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("dump.db:(binary): [email]", out)
+        self.assertNotIn(EMAIL, out)
+
+    def test_staged_scans_the_index_version_not_the_worktree(self):
+        self.init_git()
+        self.write("dump.db", self.BLOB, mode="wb")
+        self.git("add", "dump.db")
+        self.write("dump.db", b"\x00clean\x00", mode="wb")  # worktree is clean, index is not
+        rc, out = self.run_guard("--staged", "--no-denylist")
+        self.assertEqual(rc, 1, out)
+
+    def test_range_binary_added_then_removed_still_found(self):
+        self.init_git()
+        self.write("a.txt", "base\n")
+        self.commit_all("base")
+        self.write("dump.db", self.BLOB, mode="wb")
+        self.commit_all("leak")
+        self.write("notes.txt", "more\n")
+        self.commit_all("middle")
+        os.remove(os.path.join(self.repo, "dump.db"))
+        self.commit_all("remove")
+        rc, out = self.run_guard("HEAD~3..HEAD", "--no-denylist")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("dump.db:(binary): [email]", out)
+        self.assertNotIn(EMAIL, out)
+        rc, out = self.run_guard("HEAD~1..HEAD", "--no-denylist")  # only the removal
+        self.assertEqual(rc, 0, out)
+
+    def test_range_binary_replaced_by_clean_version_still_found(self):
+        self.init_git()
+        self.write("a.txt", "base\n")
+        self.commit_all("base")
+        self.write("dump.db", self.BLOB, mode="wb")
+        self.commit_all("leak")
+        self.write("dump.db", b"\x00clean\x00", mode="wb")
+        self.commit_all("overwrite")
+        rc, out = self.run_guard("HEAD~2..HEAD", "--no-denylist")
+        self.assertEqual(rc, 1, out)
+
+    def test_utf16_inside_a_file_git_diffs_as_text_found_staged_and_range(self):
+        # git calls a file binary only by a NUL in its first 8000 bytes or a `-diff`
+        # attribute. A UTF-16 part later in the file, or a `diff` attribute, gives a
+        # text patch whose added lines carry NULs: they were scanned only as UTF-8.
+        u16 = ("mail: " + EMAIL + "\n").encode("utf-16-le")
+        self.init_git()
+        self.write("a.txt", "base\n")
+        self.commit_all("base")
+        self.write("log.txt", b"x" * 9000 + b"\n" + u16, mode="wb")
+        self.write(".gitattributes", "*.csv diff\n")
+        self.write("export.csv", b"\xff\xfe" + u16, mode="wb")
+        self.git("add", "-A")
+        rc, out = self.run_guard("--staged", "--no-denylist")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("log.txt:(binary): [email]", out)
+        self.assertIn("export.csv:(binary): [email]", out)
+        self.assertNotIn(EMAIL, out)
+        self.git("commit", "-q", "-m", "u16")
+        self.write("log.txt", "x\n")
+        self.write("export.csv", "y\n")
+        self.commit_all("clean again")
+        rc, out = self.run_guard("HEAD~2..HEAD", "--no-denylist")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("log.txt:(binary): [email]", out)
+        self.assertIn("export.csv:(binary): [email]", out)
+
+    def test_range_clean_binary_exits_0(self):
+        self.init_git()
+        self.write("a.txt", "base\n")
+        self.commit_all("base")
+        self.write("img.bin", bytes(range(256)), mode="wb")
+        self.commit_all("img")
+        rc, out = self.run_guard("HEAD~1..HEAD", "--no-denylist")
+        self.assertEqual(rc, 0, out)
+
+    def test_oversize_not_scanned_tree(self):
+        self.write("big.db", self.BLOB + b"x" * 100, mode="wb")
+        rc, out = self.run_guard("--no-denylist", "--max-file-bytes", "50")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("big.db: [unscanned] NOT SCANNED", out)
+
+    def test_oversize_cap_from_env(self):
+        self.write("big.db", b"x" * 100, mode="wb")
+        self.env["LEAK_MAX_FILE_BYTES"] = "50"
+        rc, out = self.run_guard("--no-denylist")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("NOT SCANNED", out)
+
+    def test_oversize_accepted_by_leakignore(self):
+        self.write("big.db", b"x" * 100, mode="wb")
+        self.write(".leakignore", "big.db unscanned\n")
+        rc, out = self.run_guard("--no-denylist", "--max-file-bytes", "50")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 suppressed by .leakignore", out)
+
+    def test_oversize_not_scanned_staged_and_range(self):
+        self.init_git()
+        self.write("a.txt", "base\n")
+        self.commit_all("base")
+        self.write("big.db", b"\x00" + b"x" * 100, mode="wb")
+        self.git("add", "big.db")
+        rc, out = self.run_guard("--staged", "--no-denylist", "--max-file-bytes", "50")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("big.db: [unscanned] NOT SCANNED", out)
+        self.git("commit", "-q", "-m", "big")
+        rc, out = self.run_guard("HEAD~1..HEAD", "--no-denylist", "--max-file-bytes", "50")
+        self.assertEqual(rc, 1, out)
+        self.write(".leakignore", "big.db unscanned\n")
+        rc, out = self.run_guard("HEAD~1..HEAD", "--no-denylist", "--max-file-bytes", "50")
+        self.assertEqual(rc, 0, out)
+
+    def test_bad_cap_is_a_usage_error(self):
+        self.write("a.txt", "x\n")
+        rc, out = self.run_guard("--no-denylist", "--max-file-bytes", "-5")
+        self.assertEqual(rc, 2, out)
+        self.env["LEAK_MAX_FILE_BYTES"] = "lots"
+        rc, out = self.run_guard("--no-denylist")
+        self.assertEqual(rc, 2, out)
+
+    def test_help_documents_unscanned_and_limit(self):
+        rc, out = self.run_guard("--help")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("unscanned", out)
+        self.assertIn("legacy 8-bit", out)
+
+    def test_cap_in_staged_mode_spares_text_patches_and_help_says_so(self):
+        # The help used to promise NOT SCANNED and exit 1 for ANY file over the cap;
+        # in --staged and range modes a text file's added lines are scanned instead.
+        self.init_git()
+        self.write("a.txt", "base\n")
+        self.commit_all("base")
+        self.write("big.txt", "x\n" * 100 + EMAIL + "\n")
+        self.git("add", "big.txt")
+        rc, out = self.run_guard("--staged", "--no-denylist", "--max-file-bytes", "50")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("big.txt:101: [email]", out)
+        self.assertNotIn("NOT SCANNED", out)
+        rc, out = self.run_guard("--help")
+        self.assertIn("binary files in --staged and range modes", " ".join(out.split()))
 
 
 if __name__ == "__main__":

@@ -46,6 +46,9 @@ saw a refusal or got something free.
    Where the agent is unavailable, use a top-tier-model reviewer on this list, state in the report
    that it is a substitute, and have the real audit done before the merge by whoever integrates.
 9. Store purchases on a mobile client: `mobile.md`, "Store purchases".
+10. Pre-release checks never hold production payment keys. The scripted flow on staging and any
+    other check before a release use the provider's test keys and synthetic accounts, passed into
+    their own process only (`release.md`, "The pre-release flow stand holds no production secrets").
 
 ### What it leads to
 
@@ -58,6 +61,35 @@ maintaining the checklist when the pipeline changes.
 - Pay with a 100 percent code: the grant and the marker are the same as with a paid order.
 - Kill the callback before it arrives, run the reconcile: the order completes. Run it twice: once.
 - The auditor's PASS without 🔴 is attached to the merge note.
+
+### An optional commit gate for payment files
+
+This is a mechanic the team ran. It is described here and not shipped as code. The project lists its
+payment trigger files in its `CLAUDE.md`, and the gate reads that list.
+
+**How it worked.**
+- The event was `git commit`, recognised after shell parsing, so wrappers, `-C`, `cd` and `bash -c`
+  did not hide it.
+- It worked out what the commit would take: the index, plus what a `git add` in the same command
+  adds (`-A`, `-u`, `.` and globs mean everything), plus everything tracked under `-a`; for
+  `commit -- <paths>` only those paths. Renames were detected, so moving a payment file counted.
+- A payment file was recognised by a path pattern. For a mixed file (one big server module) it
+  counted only when the diff lines matched payment words.
+- The commit needed an audit tag in the command. On an error of its own parser the gate failed open
+  with a visible message, so a bug in the gate did not stop all work.
+
+**What testing found.**
+- The tag was searched in the whole command text. An `echo` or a `# comment` carrying the tag
+  passed, and `-F <message file>` with the tag in the file was blocked by mistake.
+- The agent that commits writes the tag itself, so the gate proves intent, not that an audit
+  happened.
+- Indirection (variables, another interpreter) passes.
+
+**A better design, if you build it.** Do not read the command. A git `commit-msg` hook reads the real
+message. Or have the auditor write a verdict file bound to the index tree (`git write-tree`), as the
+release approval file is bound to a SHA (`release.md`), and let a `pre-commit` hook compare. Take
+the path patterns and payment words from project configuration. Either way it is a speed bump, like
+the release gate.
 
 ## Asynchronous jobs
 

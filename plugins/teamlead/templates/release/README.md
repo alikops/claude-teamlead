@@ -40,8 +40,9 @@ branch during someone else's validation, a guard hook nobody had installed.
 | Migrations run against the new code before it goes live | `BOOTSTRAP_CMD` runs while `CURRENT_LINK` still points at the old release |
 | After the switch, any failure becomes a rollback that is itself live-checked | `deploy.sh` step 10; the failed directory gets `.deploy-failed` |
 | A failed release is never a rollback target | `rollback_default_target`; explicit targets are refused too |
+| A rollback never lands on a release below the rollback floor (see below) | `rollback_default_target` skips it, `rollback.sh` refuses a named one before the link moves |
 | "Previous" means older by the timestamp in the directory name, not by mtime | `releases_newest_first` |
-| The current release and the rollback target are never rotated away | `rotate_releases` |
+| The current release and the rollback target (the floor-aware one) are never rotated away | `rotate_releases` |
 | One releaser at a time; a foreign lock refuses, a stale lock is shown but never auto-broken | `release_lock.sh`, `lib_release_lock.sh` |
 | A lock taken by a script is released on any exit, including failures and interrupts | The library owns the single EXIT trap |
 | Having the same default name does not make a session "own" the lock | Only an explicit `RELEASE_LOCK_SESSION` counts |
@@ -162,6 +163,44 @@ path: the lock may be held by a crashed session, or the lock repository may be
 unreachable, and an emergency must not wait for either. The cost is that a
 rollback can race a running deploy. Do not roll back while a deploy is running
 unless that deploy is the problem.
+
+## Rollback floor
+
+A rollback must never land on a release too old to know something already on sale
+(a buyer would pay and get nothing) or already written to data in a new format (old
+code would misread it). Three plain files, one capability name per line, `#` starts
+a comment:
+
+| File | Where | Meaning |
+|---|---|---|
+| `release_caps` | in the repo, so in each snapshot | what this release can do |
+| `release_requires` | in the repo | what must exist from this release on |
+| `.required_caps` | in `RELEASES_DIR`, beside the release directories | the floor: what every rollback target must have |
+
+- No `.required_caps` means no restriction (the old behaviour). A floor path that is
+  not a readable regular file fails closed: every release counts as below the floor
+  and the message names the file.
+- A release is below the floor when `release_caps` lacks any line of the floor.
+  Matching is whole-line (`cap_x` does not satisfy `cap_x2`). Comments, whitespace
+  and `\r` are stripped, and a last line without a newline is read.
+- `rollback.sh` marks such releases `[BELOW FLOOR]`, the default target skips them,
+  and a named one is refused before the link changes. When every older release is
+  below the floor the refusal says so, instead of "nothing to roll back to".
+- Emergency bypass, exactly `ROLLBACK_BELOW_FLOOR=1`: it prints a loud line naming the
+  missing capabilities. Withdraw the product from the external catalogue where it is
+  sold first, because purchases will not be delivered on that release.
+- With `RECORD_ROLLBACK_FLOOR=1` in `release.conf`, `deploy.sh` appends the lines of
+  the snapshot's `release_requires` to `.required_caps` after the live check passes
+  and before rotation (deduplicated, written atomically, old file kept on any error).
+  A write failure is a loud line, not a failed deploy. A failed deploy records nothing.
+  Turn it on only in the environment where products are sold or data is committed.
+- The automatic rollback in `deploy.sh` is not stopped by the floor, because
+  production is already down. It warns loudly when the previous release is below it.
+- To lift the floor by hand, edit `.required_caps` (remove lines only once nothing sold
+  or written needs them). No database or network is needed, so rollback keeps working
+  when they are down.
+- Limit: capability names are a convention you keep; nothing checks that a release
+  really implements what its `release_caps` claims.
 
 ## Git hooks
 

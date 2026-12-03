@@ -80,6 +80,35 @@ contains one with `git am`: refused. Run tree mode in a directory you did not me
 configuration error (exit 2), not "clean". (A `cd ""` returns success and a scanner would otherwise
 report "nothing found" in the wrong directory.)
 
+### Sending code to another region by push
+
+**Why.** A push into another repository runs no commit hook on the receiving side: `pre-commit` does
+not run for a push, and an apply-patch hook covers only patches that arrive by `git am`. Whatever
+the receiver's hooks catch, a push does not pass through them. The sender's range check is the only
+gate. A transfer that skipped it, or ran it on the wrong range, crossed the line with nothing to
+stop it.
+
+**How it works.** Do these in order, each as its own explicit command.
+1. Run the range scan on `<base>..<head>`, where `<base>` is what the receiver already has and
+   `<head>` is exactly what you send. Exit 0 is required (`check_leaks.py`, below).
+2. Push into a namespaced ref of the receiver, `refs/remotes/<source>/<branch>`, not into one of its
+   branches. One push command, no extra refspecs.
+3. On the receiver, verify before anything moves: the pushed ref is the SHA you sent, and the branch
+   and the path you are about to change are the ones you meant.
+4. Move only the receiving mirror branch to that ref (`reset --hard` on that branch only). This
+   destroys any commit made directly on it. So protect the mirror branch with a hook that refuses
+   direct commits (`git-and-sessions.md`, closed branches).
+5. Never `--no-verify` and never force-push to get past a refusal. A refusal is a finding: stop and
+   ask the owner.
+6. Write a journal line for each transfer: the time (from a command, not from memory), the range,
+   the SHA and who approved it.
+
+**What it leads to.** Every transfer has a scan result, a SHA and a person behind it. Cost: three
+commands and a journal line per transfer.
+
+**How to verify.** Add a line with a forbidden pattern to a commit in the range: step 1 must stop the
+transfer before any push. Check that the journal line's SHA equals the receiver's mirror branch.
+
 ### Synthetic test data that is recognisably fake
 
 **Why.** The golden fixtures with real people's records were a leak even though no database was
@@ -207,8 +236,30 @@ Only one mode per run. Other options:
 - `--no-denylist`: run the generic checks only. Without it, a missing denylist is an error: the guard
   fails closed rather than silently doing less.
 - `--quiet`: print only findings and the summary.
+- `--max-file-bytes N`: size cap per file. The default is 50 MB; the environment variable
+  `LEAK_MAX_FILE_BYTES` sets it too. See "Binary files and the size cap" below.
 
-Files over 2 MiB and binary files are skipped and counted in the summary.
+### Binary files and the size cap
+
+Binary files are scanned, not skipped: a database dump or a UTF-16 export is how personal data
+usually leaves.
+- **Tree mode** scans the bytes of every file. A file that contains a NUL byte is read as UTF-8 text
+  (every ASCII byte stays intact, so emails, addresses and keys inside a database or an archive still
+  match) and also as UTF-16 (little-endian at both byte offsets; big-endian too when the file has a
+  byte-order mark or alternating NULs).
+- **`--staged` and range modes** read added lines from git's diff. When git calls a changed file
+  binary, it prints no lines, so the guard scans the whole post-image of that file instead: the
+  staged version for `--staged`, and each commit's version for every commit in a range. A file added
+  and replaced inside the range is still found.
+- **A file over the size cap is never read.** It is reported as NOT SCANNED and the run exits 1.
+  The cap is `--max-file-bytes` or `LEAK_MAX_FILE_BYTES`, 50 MB by default. A file that cannot be
+  read is reported the same way. To accept one such file on purpose, add its path and the rule id
+  `unscanned` to `.leakignore`: `assets/big.db unscanned`.
+- **Limit.** Non-ASCII denylist words stored in a legacy 8-bit encoding (neither UTF-8 nor UTF-16)
+  are not detected. ASCII patterns are found in any encoding.
+- **Stray matches.** Random binary data, such as images and fonts, can produce email-like strings
+  by chance, about four per 50 MB of random bytes. Accept them per file with
+  `.leakignore <glob> <rule-id>`. Never switch binaries off to make the noise go away.
 
 ### Denylist format
 
@@ -228,18 +279,20 @@ back it up privately. A public repository must never contain its own denylist.
 A file in the scanned root. Each non-comment line: `<glob> <rule-id>[,<rule-id>...]` or `<glob> *`.
 The glob matches the path relative to the root (shell-style, with `fnmatch`). Use it for deliberate
 exceptions, such as a localisation file that must contain non-Latin text (`README_xx.md cyrillic`).
-Keep exceptions narrow and named by rule; a blanket `*` hides everything in those files.
+Keep exceptions narrow and named by rule; a blanket `*` hides everything in those files. The rule ids
+are `email`, `ipv4`, `secret`, `private-key`, every id you gave a denylist rule, and `unscanned`, which
+accepts one file that is over the size cap or unreadable.
 
 ### Output and exit codes
 
-Findings print as `path:line: [rule-id] <first characters>…(len N)`: at most two characters, and never more than half of the match. The match is **never printed
+Findings print as `path:line: [rule-id] <first characters>…(len N)`: at most two characters, and never more than half of the match. A finding in a binary file prints as `path:(binary): [rule-id] <masked>`, because a line number means nothing there. A file that was not scanned prints as `path: [unscanned] NOT SCANNED (<reason>)`. The match is **never printed
 in full**, so the guard's own output does not spread what it found, and a log of the run is safe to
 paste into a plan. Do not paste the full line the finding is on.
 
 | Exit | Meaning |
 |---|---|
 | 0 | clean |
-| 1 | findings |
+| 1 | findings, or a file that was NOT SCANNED |
 | 2 | configuration or usage error: bad range, missing denylist, invalid pattern, unreadable root, git unavailable |
 
 Anything other than 0 stops a gate. Exit 2 is never "clean".
@@ -252,3 +305,7 @@ Anything other than 0 stops a gate. Exit 2 is never "clean".
 3. Add the file and rule id to `.leakignore`; expect exit 0.
 4. Commit the line, then commit its removal, and run `<base>..<head>` over both commits; expect
    exit 1 (the history still carries it). A later range that starts after the removal exits 0.
+5. Commit a small binary file that contains an email on a non-documentation domain, then one that is
+   UTF-16 encoded; run `<base>..<head>`; expect exit 1 and `path:(binary)` findings.
+6. Run with `--max-file-bytes 10` over a larger file; expect exit 1 and NOT SCANNED. Add
+   `<path> unscanned` to `.leakignore`; expect exit 0.

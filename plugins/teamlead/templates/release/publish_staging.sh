@@ -18,7 +18,22 @@
 # STAGING_LIVE_CHECK_CMD (required). There is deliberately no fallback to
 # LIVE_CHECK_CMD: it reads the production LIVE_* settings, so it would report
 # staging as live whenever production answers.
+#
+# Arguments are checked before the config, the lock or git is touched: -h/--help
+# prints the usage (exit 0); an option, or more than one argument, is refused
+# with exit 2 ("REF --dry-run" must not turn into a real publish).
 set -euo pipefail
+
+usage() { echo "usage: publish_staging.sh [REF]   (default: STAGING_DEFAULT_REF, else RELEASE_BRANCH; config: release.conf next to this script, or \$RELEASE_CONF)"; }
+for a in "$@"; do
+    case "$a" in -h|--help) usage; exit 0 ;; esac
+done
+case "${1:-}" in
+    -*) usage >&2; echo "publish_staging.sh: unknown option \"$1\"; nothing was done" >&2; exit 2 ;;
+esac
+if [ $# -gt 1 ]; then
+    usage >&2; echo "publish_staging.sh: too many arguments; nothing was done" >&2; exit 2
+fi
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib_releases.sh

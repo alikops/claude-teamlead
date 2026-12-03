@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.2.0
+
+Code fixes.
+
+- Rollback floor in the release templates. Releases ship `release_caps` and
+  `release_requires`; the releases directory keeps `.required_caps`. The default
+  rollback target skips a release below the floor, a named one is refused before
+  the link moves, and `rollback.sh` marks `[BELOW FLOOR]`. `RECORD_ROLLBACK_FLOOR=1`
+  makes `deploy.sh` record the floor after a passing live check; the automatic
+  rollback warns but is not stopped. `ROLLBACK_BELOW_FLOOR=1` is the emergency
+  bypass.
+- Leak guard scans binary files, NUL-containing files and UTF-16 content in every
+  mode, and whole binary blobs in `--staged` and range modes. A file over the size
+  cap (`--max-file-bytes`, `LEAK_MAX_FILE_BYTES`, 50 MB) is reported NOT SCANNED
+  and exits 1; `.leakignore <glob> unscanned` accepts one. The "skipped" counter
+  is gone from the summary.
+- Release gate hook: the rollback exemption is narrower. Rollback commands are
+  never gated on any path, but a deploy command that only mentions rollback (a log
+  file name, an argument, a comment) is gated. The rule is in the hook's header.
+- Test harness: the hook tests no longer wait on an attached stdin.
+
+Documentation.
+
+- README, README_ru and the reference now say which mechanics the team ran and
+  which are this plugin's stricter design (approval file, SHA pin, lock check,
+  "NOT RUN counts as failure", the preflight command).
+- `deploy-validator` and `/teamlead:preflight` gain the checks the team ran:
+  linter, environment key-name parity (names only), protected files, migration and
+  schema files with an explicit yes, a rebuilt front-end bundle, manual steps
+  outside the repository, the staging user flow as a blocker, the test command
+  identical to the release script's in a clean environment, no verdict on a partial
+  run, and stop at the first blocker. The rollback check also checks the floor.
+- `release.md`: the rollback floor, the pre-release flow stand without production
+  secrets, the gate rule, provenance.
+- `data-boundaries.md`: binary scanning, the size cap, a recipe for transfers by
+  push. `git-and-sessions.md` links to it.
+- `payment-auditor` and `surface-checklists.md`: the project lists its payment
+  files; an optional commit gate is described with its weaknesses and a better
+  design (not shipped as code); pre-release checks never hold production payment
+  keys.
+- `memory-and-docs.md`: a session-start hook with no matcher also fires after
+  compaction; an optional guard-rules hook. `mobile.md` and `lessons.md` link the
+  new rules.
+- `docs/MECHANICS.md`: new cards (rollback floor, flow stand, binary scanning, push
+  transfer, payment commit gate) and updated gate, validator and template cards.
+
 ## 0.1.0 — unreleased
 
 First public cut of a workflow one team ran daily for months while building and

@@ -127,6 +127,10 @@ receiving side of a sync (`reset --hard` to the remote copy) would then silently
 - Release branches refuse direct commits through a `pre-commit` hook (a merge commit is allowed).
   The refusal message names the correct path. The hook can be skipped with `--no-verify`; that is
   an emergency bypass, and the release script is the real gate (see `release.md`).
+- A branch that only mirrors another region is reset to what was pushed, so a commit made on it
+  directly is erased without a trace. Close it with the same hook. A push into another region runs
+  no hook on the receiving side; the order of checks for that transfer is in `data-boundaries.md`
+  ("Sending code to another region by push").
 - Install the hooks from the repository (`${CLAUDE_PLUGIN_ROOT}/templates/git-hooks`) with an
   idempotent installer that the release script calls on every run, so a forgotten manual copy
   cannot leave a check off.

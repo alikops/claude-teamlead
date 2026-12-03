@@ -172,10 +172,26 @@ if [ "$ok" != true ]; then
     rel_log "rolling back to $PREVIOUS"
     switch_link "$PREVIOUS" "$CURRENT_LINK" || die "ROLLBACK FAILED: could not switch the link back to $PREVIOUS"
     run_in "$APP_DIR" "$PREVIOUS" "$RESTART_CMD" || rel_log "rollback: restart failed"
+    # The floor does not stop an automatic rollback: production is already down and
+    # getting it back matters more. But the operator is told at once.
+    floor_missing=$(release_missing_caps_csv "$PREVIOUS") || floor_missing=""
+    if [ -n "$floor_missing" ]; then
+        rel_log "PREVIOUS RELEASE IS BELOW THE ROLLBACK FLOOR: ${PREVIOUS##*/} lacks: $floor_missing. Withdraw those products from the external catalogue where they are sold."
+    fi
     if run_in "$APP_DIR" "$PREVIOUS" "$LIVE_CHECK_CMD"; then
         die "deploy FAILED and was rolled back; $PREVIOUS is live again, $REL is marked .deploy-failed"
     fi
     die "deploy FAILED, rolled back, and the OLD RELEASE IS NOT LIVE EITHER: $PREVIOUS. Check the service logs now."
+fi
+
+# --- 10b. record the rollback floor -------------------------------------------
+# Only when RECORD_ROLLBACK_FLOOR=1, only after the live check passed (a failed
+# release, which rollback may go past, raises no requirements) and before
+# rotation. Read from the release snapshot, not the working tree. A write
+# failure is a loud line, not a failed deploy: the release is already live.
+if [ "${RECORD_ROLLBACK_FLOOR:-0}" = "1" ] && [ -f "$REL/release_requires" ]; then
+    record_required_caps "$REL" "$RELEASES_DIR" \
+        || rel_log "ERROR: rollback floor NOT recorded in $RELEASES_DIR/.required_caps; add the lines from release_requires by hand"
 fi
 
 # --- 11. rotate ---------------------------------------------------------------

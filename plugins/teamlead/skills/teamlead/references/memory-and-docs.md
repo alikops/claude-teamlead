@@ -176,6 +176,16 @@ under `${CLAUDE_PLUGIN_ROOT}/hooks/`; read the plugin README for the exact
 files and how they are installed, and the `/teamlead:setup` command to
 bootstrap a project. This file does not restate the scripts.
 
+A session-start hook registered with no matcher also fires after a context compaction, so the
+primer and the task file come back by themselves and no separate post-compact hook is needed.
+
+An optional guard-rules hook, an option and not shipped: the team also ran a hook driven by a rule
+file that refused or warned on a few dangerous commands (force-push, `rm -rf` on a root path,
+credentials written into files, a warning on `reset --hard`, a direct edit of the production tree).
+Prefer the platform's own `permissions.deny` for banning commands, and the leak guard for
+credentials in files. Add a rule-file hook only for a rule those two cannot express, and keep the
+rules in one file that the hook reads, so the list is reviewed like code.
+
 An experimental hook that blocks edits until a task file exists was considered
 and deliberately not installed; reminders proved enough, and a blocking hook
 adds friction on trivial work.

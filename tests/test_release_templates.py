@@ -509,6 +509,308 @@ class RollbackTests(SandboxCase):
         self.assertEqual(sb.live_target(), str(sb.releases / "app_20260101_000001"))
         self.assertEqual(sb.holder(), "other session")
 
+    def test_help_and_unknown_or_extra_arguments_do_not_roll_back(self):
+        # `rollback.sh NAME --dry-run` used to roll back for real: the extra word was ignored.
+        sb = self.sb
+        self._make(["app_20260101_000001", "app_20260101_000002"], current="app_20260101_000002")
+        for args in (["--help"], ["-h"], ["app_20260101_000001", "--help"]):
+            p = sb.run("rollback.sh", *args)
+            self.assertEqual(p.returncode, 0, out(p))
+            self.assertIn("usage", out(p).lower())
+        p = sb.run("rollback.sh", "--help", env={"RELEASE_CONF": str(sb.root / "missing.conf")})
+        self.assertEqual(p.returncode, 0, out(p))  # usage needs no config
+        for args in (["--dry-run"], ["app_20260101_000001", "--dry-run"], ["app_20260101_000001", "extra"]):
+            p = sb.run("rollback.sh", *args)
+            self.assertEqual(p.returncode, 2, (args, out(p)))
+        self.assertEqual(sb.live_target(), str(sb.releases / "app_20260101_000002"))
+        self.assertEqual(sb.events(), [])
+        self.assertOk(sb.run("rollback.sh", "app_20260101_000001"))  # a real name still works
+        self.assertEqual(sb.live_target(), str(sb.releases / "app_20260101_000001"))
+
+
+# =============================================================================
+class RollbackFloorTests(SandboxCase):
+    R = ["app_20260101_000001", "app_20260101_000002", "app_20260101_000003"]
+
+    def _make(self, names, caps=None, current=None):
+        """Release dirs; caps maps name -> list of capabilities written to release_caps."""
+        for n in names:
+            d = self.sb.releases / n
+            d.mkdir(parents=True)
+            (d / "marker").write_text(n)
+            if caps and n in caps:
+                (d / "release_caps").write_text("".join(c + "\n" for c in caps[n]))
+        if current:
+            os.symlink(self.sb.releases / current, self.sb.link)
+
+    def _floor(self, text):
+        (self.sb.releases / ".required_caps").write_text(text)
+
+    def _lib(self, snippet, env=None, path_prefix=None):
+        e = dict(self.sb.base_env)
+        e.update(env or {})
+        if path_prefix:
+            e["PATH"] = f"{path_prefix}{os.pathsep}{e['PATH']}"
+        return sh("bash", "-c", f". '{self.sb.rel_dir / 'lib_releases.sh'}'; {snippet}", env=e)
+
+    # --- default target ----------------------------------------------------
+    def test_no_floor_file_keeps_old_behaviour(self):
+        sb = self.sb
+        self._make(self.R, current=self.R[2])
+        p = sb.run("rollback.sh")
+        self.assertOk(p)
+        self.assertEqual(sb.live_target(), str(sb.releases / self.R[1]))
+        self.assertNotIn("BELOW FLOOR", out(p))
+
+    def test_default_target_skips_release_below_floor(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[0]: ["cap_a"], self.R[2]: ["cap_a", "cap_b"]}, current=self.R[2])
+        self._floor("cap_a\ncap_b\n")
+        # 000002 has no caps at all, so it is below the floor; 000001 lacks cap_b too
+        p = sb.run("rollback.sh")
+        self.assertRefused(p, "every older release is below the rollback floor")
+        (sb.releases / self.R[0] / "release_caps").write_text("cap_a\ncap_b\n")
+        p = sb.run("rollback.sh")
+        self.assertOk(p)
+        self.assertEqual(sb.live_target(), str(sb.releases / self.R[0]))
+
+    def test_release_list_marks_below_floor(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[0]: ["cap_a"], self.R[2]: ["cap_a"]}, current=self.R[2])
+        self._floor("cap_a\n")
+        p = sb.run("rollback.sh", self.R[0])
+        self.assertOk(p)
+        lines = {ln.split()[0]: ln for ln in p.stdout.splitlines() if ln.startswith("  app_")}
+        self.assertIn("[BELOW FLOOR]", lines[self.R[1]])
+        self.assertNotIn("BELOW FLOOR", lines[self.R[0]])
+        self.assertNotIn("BELOW FLOOR", lines[self.R[2]])
+
+    def test_every_older_release_below_floor_gives_the_specific_refusal(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[2]: ["cap_a"]}, current=self.R[2])
+        self._floor("cap_a\n")
+        p = sb.run("rollback.sh")
+        self.assertRefused(p, "every older release is below the rollback floor")
+        self.assertIn(self.R[1], out(p))
+        self.assertIn("cap_a", out(p))
+        self.assertNotIn("no older release without", out(p))
+        self.assertEqual(sb.live_target(), str(sb.releases / self.R[2]))
+        self.assertEqual(sb.events(), [])
+
+    # --- named target --------------------------------------------------------
+    def test_named_target_below_floor_refused_before_link_moves(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[2]: ["cap_a"]}, current=self.R[2])
+        self._floor("cap_a\n")
+        p = sb.run("rollback.sh", self.R[0])
+        self.assertRefused(p, "below the rollback floor")
+        self.assertIn("cap_a", out(p))
+        self.assertEqual(sb.live_target(), str(sb.releases / self.R[2]))
+        self.assertEqual(sb.events(), [])  # nothing restarted
+
+    def test_bypass_lets_it_through_and_is_loud(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[2]: ["cap_a"]}, current=self.R[2])
+        self._floor("cap_a\n")
+        p = sb.run("rollback.sh", self.R[0], env={"ROLLBACK_BELOW_FLOOR": "1"})
+        self.assertOk(p)
+        self.assertIn("ROLLBACK FLOOR BYPASSED", out(p))
+        self.assertIn("cap_a", out(p))
+        self.assertIn("withdraw", out(p))
+        self.assertEqual(sb.live_target(), str(sb.releases / self.R[0]))
+
+    def test_bypass_without_a_name_picks_the_nearest_older_release(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[2]: ["cap_a"]}, current=self.R[2])
+        self._floor("cap_a\n")
+        self.assertOk(sb.run("rollback.sh", env={"ROLLBACK_BELOW_FLOOR": "1"}))
+        self.assertEqual(sb.live_target(), str(sb.releases / self.R[1]))
+
+    def test_bypass_must_be_exactly_one(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[2]: ["cap_a"]}, current=self.R[2])
+        self._floor("cap_a\n")
+        for v in ("true", "yes", "0", "11", ""):
+            p = sb.run("rollback.sh", self.R[0], env={"ROLLBACK_BELOW_FLOOR": v})
+            self.assertRefused(p, "below the rollback floor")
+        self.assertEqual(sb.live_target(), str(sb.releases / self.R[2]))
+
+    # --- floor file edge cases -----------------------------------------------
+    def test_floor_path_that_is_a_directory_fails_closed(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[0]: ["cap_a"], self.R[1]: ["cap_a"], self.R[2]: ["cap_a"]},
+                   current=self.R[2])
+        (sb.releases / ".required_caps").mkdir()
+        p = sb.run("rollback.sh", self.R[0])
+        self.assertRefused(p, "unreadable")
+        self.assertIn(str(sb.releases / ".required_caps"), out(p))
+        self.assertEqual(sb.live_target(), str(sb.releases / self.R[2]))
+        self.assertIn("[BELOW FLOOR]", sb.run("rollback.sh", self.R[0]).stdout)
+
+    def test_matching_is_whole_line(self):
+        sb = self.sb
+        self._make(self.R, caps={self.R[0]: ["cap_x2"], self.R[1]: ["cap_x"], self.R[2]: ["cap_x", "cap_x2"]},
+                   current=self.R[2])
+        self._floor("cap_x\n")
+        self.assertRefused(sb.run("rollback.sh", self.R[0]), "below the rollback floor")
+        self.assertOk(sb.run("rollback.sh", self.R[1]))
+        # and the other way round
+        self._floor("cap_x2\n")
+        self.assertEqual(self._lib(f"release_missing_caps '{sb.releases / self.R[1]}'").stdout.strip(), "cap_x2")
+
+    def test_parsing_strips_comments_whitespace_and_cr_and_reads_last_line_without_newline(self):
+        sb = self.sb
+        self._make(self.R[:1], current=None)
+        f = sb.root / "caps.txt"
+        f.write_bytes(b"# header\r\n  cap_a  # trailing\r\n\r\n\tcap_b\r\ncap_c")
+        p = self._lib(f"caps_from_file '{f}'")
+        self.assertEqual(p.stdout.split("\n"), ["cap_a", "cap_b", "cap_c", ""])
+        self.assertEqual(self._lib(f"caps_from_file '{sb.root / 'nope'}'; echo rc=$?").stdout, "rc=0\n")
+
+    def test_floor_check_fails_closed_when_no_file_can_be_written(self):
+        # A full disk during an incident: on bash < 5.1 a here-string needs a temp
+        # file; when it cannot be written the loop fed by it never ran, the floor
+        # read as empty and every release passed. `ulimit -f 0` makes writes fail.
+        sb = self.sb
+        self._make(self.R, caps={self.R[2]: ["cap_a"]}, current=self.R[2])
+        self._floor("cap_a\n")
+        nowrite = "trap '' XFSZ; ulimit -f 0; "
+        p = self._lib(nowrite + f"release_missing_caps '{sb.releases / self.R[0]}'; "
+                      f"release_has_required_caps '{sb.releases / self.R[0]}' || echo BELOW")
+        self.assertEqual(p.stdout, "cap_a\nBELOW\n", out(p))
+        p = self._lib(nowrite + f"rollback_default_target '{sb.releases}' '{sb.link}'; echo end")
+        self.assertEqual(p.stdout, "end\n", out(p))
+        rel = self._rel_with_requires("cap_new\n")
+        p = self._lib(nowrite + f"record_required_caps '{rel}' '{sb.releases}'")
+        self.assertNotEqual(p.returncode, 0, out(p))  # not a silent success that recorded nothing
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "cap_a\n")
+
+    # --- rotation --------------------------------------------------------------
+    def test_rotation_keeps_the_floor_aware_rollback_target(self):
+        sb = self.sb
+        names = [f"app_20260101_00000{i}" for i in range(1, 6)]
+        # 000004 and 000003 are below the floor; 000002 is the real target
+        self._make(names, caps={names[0]: ["cap_a"], names[1]: ["cap_a"], names[4]: ["cap_a"]}, current=names[4])
+        self._floor("cap_a\n")
+        self.assertEqual(self._lib(f"rollback_default_target '{sb.releases}' '{sb.link}'").stdout.strip(),
+                         str(sb.releases / names[1]))
+        p = self._lib(f"rotate_releases '{sb.releases}' '{sb.link}' 1")
+        self.assertEqual(p.returncode, 0, out(p))
+        self.assertEqual(sorted(x.name for x in sb.releases.iterdir() if x.is_dir()), [names[1], names[4]])
+
+    # --- record_required_caps ---------------------------------------------------
+    def _rel_with_requires(self, text, name="app_20260101_000009"):
+        d = self.sb.root / "snap" / name
+        d.mkdir(parents=True)
+        (d / "release_requires").write_text(text)
+        self.sb.releases.mkdir(exist_ok=True)
+        return d
+
+    def test_record_dedupes_and_fixes_a_missing_trailing_newline(self):
+        sb = self.sb
+        rel = self._rel_with_requires("cap_b\ncap_a\ncap_b  # again\ncap_c\n")
+        (sb.releases / ".required_caps").write_text("# floor\ncap_a")  # no trailing newline
+        p = self._lib(f"record_required_caps '{rel}' '{sb.releases}'")
+        self.assertEqual(p.returncode, 0, out(p))
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "# floor\ncap_a\ncap_b\ncap_c\n")
+        self.assertEqual(self._lib(f"record_required_caps '{rel}' '{sb.releases}'").returncode, 0)
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "# floor\ncap_a\ncap_b\ncap_c\n")
+        self.assertFalse((sb.releases / ".required_caps.new").exists())
+
+    def test_record_creates_the_file_and_does_nothing_without_requirements(self):
+        sb = self.sb
+        rel = self._rel_with_requires("cap_a\n")
+        self.assertEqual(self._lib(f"record_required_caps '{rel}' '{sb.releases}'").returncode, 0)
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "cap_a\n")
+        bare = sb.root / "snap" / "bare"
+        bare.mkdir()
+        sb2 = sb.root / "other_releases"
+        sb2.mkdir()
+        self.assertEqual(self._lib(f"record_required_caps '{bare}' '{sb2}'").returncode, 0)
+        self.assertFalse((sb2 / ".required_caps").exists())
+
+    def test_record_leaves_old_file_intact_when_the_rename_fails(self):
+        sb = self.sb
+        rel = self._rel_with_requires("cap_new\n")
+        (sb.releases / ".required_caps").write_text("cap_old\n")
+        fake = sb.root / "fakebin"
+        fake.mkdir()
+        mv = fake / "mv"
+        mv.write_text("#!/bin/bash\nexit 1\n")
+        mv.chmod(0o755)
+        p = self._lib(f"record_required_caps '{rel}' '{sb.releases}'", path_prefix=str(fake))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "cap_old\n")
+        self.assertFalse((sb.releases / ".required_caps.new").exists())
+
+    def test_record_never_overwrites_a_floor_path_that_is_a_directory(self):
+        sb = self.sb
+        rel = self._rel_with_requires("cap_new\n")
+        (sb.releases / ".required_caps").mkdir()
+        (sb.releases / ".required_caps" / "keep").write_text("k")
+        p = self._lib(f"record_required_caps '{rel}' '{sb.releases}'")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertTrue((sb.releases / ".required_caps" / "keep").exists())
+        self.assertEqual(list((sb.releases / ".required_caps").iterdir()), [sb.releases / ".required_caps" / "keep"])
+        self.assertFalse((sb.releases / ".required_caps.new").exists())
+
+    # --- deploy.sh ---------------------------------------------------------------
+    def test_deploy_records_only_when_the_knob_is_on(self):
+        sb = self.sb
+        sb.commit({"release_caps": "cap_a\n", "release_requires": "cap_a\n"})
+        self.assertOk(sb.deploy("20260101_000001"))
+        self.assertFalse((sb.releases / ".required_caps").exists())
+        sb.write_conf(extra="RECORD_ROLLBACK_FLOOR=1\n")
+        sb.commit({"app.txt": "v2\n"})
+        p = sb.deploy("20260101_000002")
+        self.assertOk(p)
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "cap_a\n")
+        # the temp file is gone and the floor file is not mistaken for a release
+        self.assertEqual(sb.release_names(), [".required_caps", "app_20260101_000001", "app_20260101_000002"])
+
+    def test_deploy_reads_requirements_from_the_snapshot_not_the_working_tree(self):
+        sb = self.sb
+        sb.write_conf(extra="RECORD_ROLLBACK_FLOOR=1\n")
+        sb.commit({"release_requires": "cap_committed\n"})
+        (sb.app / "release_requires").write_text("cap_dirty\n")
+        sb.git("update-index", "--assume-unchanged", "release_requires")
+        self.assertOk(sb.deploy("20260101_000001"))
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "cap_committed\n")
+
+    def test_failed_deploy_records_nothing_and_rolls_back_with_a_floor_warning(self):
+        sb = self.sb
+        sb.write_conf(extra="RECORD_ROLLBACK_FLOOR=1\n")
+        self.assertOk(sb.deploy("20260101_000001"))          # no caps at all
+        self._floor("cap_old\n")                              # floor the previous release does not meet
+        sb.commit({"BAD_LIVE": "", "release_requires": "cap_new\n"})
+        p = sb.deploy("20260101_000002")
+        self.assertRefused(p, "rolled back")
+        self.assertIn("PREVIOUS RELEASE IS BELOW THE ROLLBACK FLOOR", out(p))
+        self.assertIn("cap_old", out(p))
+        self.assertEqual(sb.live_target(), str(sb.rel("20260101_000001")))  # still rolled back
+        self.assertEqual((sb.releases / ".required_caps").read_text(), "cap_old\n")  # nothing recorded
+
+    def test_failed_deploy_without_a_floor_creates_no_floor_file(self):
+        sb = self.sb
+        sb.write_conf(extra="RECORD_ROLLBACK_FLOOR=1\n")
+        self.assertOk(sb.deploy("20260101_000001"))
+        sb.commit({"BAD_RESTART": "", "release_requires": "cap_new\n"})
+        p = sb.deploy("20260101_000002")
+        self.assertRefused(p, "rolled back")
+        self.assertNotIn("BELOW THE ROLLBACK FLOOR", out(p))
+        self.assertFalse((sb.releases / ".required_caps").exists())
+
+    def test_record_failure_is_loud_but_does_not_fail_the_deploy(self):
+        sb = self.sb
+        sb.write_conf(extra="RECORD_ROLLBACK_FLOOR=1\n")
+        sb.releases.mkdir()
+        (sb.releases / ".required_caps").mkdir()
+        sb.commit({"release_requires": "cap_a\n"})
+        p = sb.deploy("20260101_000001")
+        self.assertOk(p)
+        self.assertIn("rollback floor NOT recorded", out(p))
+        self.assertEqual(sb.live_target(), str(sb.rel("20260101_000001")))
+
 
 # =============================================================================
 class ReleaseLockTests(SandboxCase):
@@ -572,6 +874,27 @@ class ReleaseLockTests(SandboxCase):
         p = sb.lock_cmd("holder", env=env)
         self.assertNotEqual(p.returncode, 0)
         self.assertNotEqual(sb.lock_cmd("take", "alice", "x", env=env).returncode, 0)
+
+    def test_help_and_unknown_or_extra_arguments_take_nothing(self):
+        # `take s a --dry-run` and `take --force s` used to take the lock.
+        sb = self.sb
+        for args in (["--help"], ["-h"], ["take", "--help"]):
+            p = sb.lock_cmd(*args)
+            self.assertEqual(p.returncode, 0, out(p))
+            self.assertIn("usage", out(p).lower())
+        p = sb.lock_cmd("--help", env={"RELEASE_CONF": str(sb.root / "missing.conf")})
+        self.assertEqual(p.returncode, 0, out(p))  # usage needs no lock repository
+        for args in (["--force"], ["bogus"], ["show", "extra"], ["holder", "x"],
+                     ["take", "s", "a", "--dry-run"], ["take", "--force", "s"], ["take", "s", "-n"]):
+            p = sb.lock_cmd(*args)
+            self.assertEqual(p.returncode, 2, (args, out(p)))
+        self.assertEqual(sb.holder(), "")
+        self.assertOk(sb.lock_cmd("take", "alice", "deploy"))
+        for args in (["release", "alice", "--dry-run"], ["release", "--force"],
+                     ["break", "--owner-approved", "extra"]):
+            p = sb.lock_cmd(*args)
+            self.assertEqual(p.returncode, 2, (args, out(p)))
+        self.assertEqual(sb.holder(), "alice")
 
     def test_two_parallel_takes_exactly_one_wins(self):
         sb = self.sb
@@ -708,6 +1031,30 @@ class PublishStagingTests(SandboxCase):
         self.assertRefused(p, "did not come up")
         self.assertEqual(sb.holder(), "")
 
+    def test_help_and_unknown_or_extra_arguments_do_not_publish(self):
+        # `--help` used to take the lock and run STAGING_FETCH_CMD; `REF --dry-run` published.
+        sb = self.sb
+        sb.commit({"app.txt": "v2\n"})
+        head = sb.git("rev-parse", "HEAD", cwd=sb.staging).stdout.strip()
+        fetched = sb.git("rev-parse", "origin/main", cwd=sb.staging).stdout.strip()
+        self.assertOk(sb.lock_cmd("take", "other", "deploy"))  # touching the lock would be refused
+        for args in (["--help"], ["-h"], ["origin/main", "--help"]):
+            p = sb.run("publish_staging.sh", *args)
+            self.assertEqual(p.returncode, 0, out(p))
+            self.assertIn("usage", out(p).lower())
+        p = sb.run("publish_staging.sh", "--help", env={"RELEASE_CONF": str(sb.root / "missing.conf")})
+        self.assertEqual(p.returncode, 0, out(p))
+        self.assertOk(sb.lock_cmd("release", "other"))
+        for args in (["--dry-run"], ["origin/main", "--dry-run"], ["origin/main", "extra"]):
+            p = sb.run("publish_staging.sh", *args)
+            self.assertEqual(p.returncode, 2, (args, out(p)))
+        self.assertEqual(sb.git("rev-parse", "HEAD", cwd=sb.staging).stdout.strip(), head)
+        self.assertEqual(sb.git("rev-parse", "origin/main", cwd=sb.staging).stdout.strip(), fetched)
+        self.assertEqual(sb.events(), [])
+        self.assertEqual(sb.holder(), "")
+        self.assertOk(sb.run("publish_staging.sh", "origin/main"))  # a real ref still works
+        self.assertNotEqual(sb.git("rev-parse", "HEAD", cwd=sb.staging).stdout.strip(), head)
+
     def test_staging_live_check_is_required_not_borrowed_from_production(self):
         # LIVE_CHECK_CMD reads the production LIVE_* settings: falling back to it
         # would report staging as live because production answers.
@@ -799,6 +1146,25 @@ class LiveCheckTests(SandboxCase):
         p = self.live("LIVE_UNIT_CMD='echo SECRET-TOKEN-123; true'")
         self.assertOk(p)
         self.assertNotIn("SECRET-TOKEN-123", out(p))
+
+    def test_help_and_unknown_or_extra_arguments_run_no_check(self):
+        # `--help` used to become RELEASE_DIR and run every configured check until the deadline.
+        ran = self.sb.root / "unit-ran"
+        conf = f"LIVE_UNIT_CMD='touch {ran}'\nLIVE_FAIL_DIAG_CMD='touch {ran}'"
+        rel = self.sb.root / "rel_a"
+        rel.mkdir()
+        for args in (["--help"], ["-h"], [str(rel), "--help"]):
+            p = self.live(conf, *args)
+            self.assertEqual(p.returncode, 0, out(p))
+            self.assertIn("usage", out(p).lower())
+        p = self.sb.run("check_service_live.sh", "--help", env={"RELEASE_CONF": str(self.sb.root / "missing.conf")})
+        self.assertEqual(p.returncode, 0, out(p))
+        for args in (["--verbose"], [str(rel), "--verbose"], [str(rel), "5", "extra"], [str(rel), "5s"]):
+            p = self.live(conf, *args)
+            self.assertEqual(p.returncode, 2, (args, out(p)))
+        self.assertFalse(ran.exists())
+        self.assertOk(self.live(conf, str(rel), "1"))  # real arguments still work
+        self.assertTrue(ran.exists())
 
 
 # =============================================================================

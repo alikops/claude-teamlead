@@ -7,6 +7,19 @@ credentials, private keys and a private denylist of project-specific words.
 Python 3.8+, standard library only, Unicode-correct (no grep: BSD grep
 mis-handles word boundaries on non-Latin text).
 
+Binary files are scanned, not skipped (a database dump or a UTF-16 export is how
+personal data usually leaves). In --tree mode the file's bytes are scanned. In
+--staged and range modes, when git treats a changed file as binary (it prints
+"Binary files differ" and no lines), the whole post-image blob of that file is
+scanned instead: the index version for --staged, each commit's version for every
+commit in a range. An added line of a text patch that holds a NUL (a UTF-16 part
+after git's first 8000 bytes, or a `diff` attribute) is scanned the binary way too.
+A file larger than the size cap is never read whole; it is reported as NOT SCANNED
+and the run exits 1. That covers every file in --tree mode and the binary blobs of
+--staged and range modes; the added lines of a text patch are scanned whatever the
+file's size (git itself treats a file over core.bigFileThreshold, 512 MB by
+default, as binary).
+
 Output never contains a full match: only the first two characters (at most half
 of the match), an ellipsis and the match length, so the guard's own output does
 not spread what it found.
@@ -22,8 +35,12 @@ import re
 import subprocess
 import sys
 
-MAX_FILE_BYTES = 2 * 1024 * 1024
-BINARY_SNIFF_BYTES = 8192
+DEFAULT_MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_BYTES_ENV = "LEAK_MAX_FILE_BYTES"
+# Pseudo line numbers of findings that have no real line: a binary file (content is
+# scanned, position is meaningless) and a file that could not be scanned at all.
+LINENO_BINARY = 0
+LINENO_UNSCANNED = -1
 SKIP_DIRS = {".git", "node_modules", "dist", "__pycache__"}
 DEFAULT_DENYLIST = "~/.config/claude-teamlead/denylist.txt"
 
@@ -197,9 +214,41 @@ def list_tree_files(root):
     return sorted(files)
 
 
-def tree_lines(root):
+def binary_texts(data):
+    """Return the text views of binary content to scan.
+
+    UTF-8 with errors="replace" keeps every ASCII byte intact, so emails, IPs and
+    keys inside a database or an archive still match. UTF-16 is added: decoding the
+    little-endian way at both byte alignments turns every ASCII character stored as
+    an (x, NUL) or (NUL, x) pair into plain ASCII (and byte pairs that are not such
+    pairs never decode to ASCII, so it adds no noise); a BOM or a clear alternating
+    NUL pattern also gets the proper big-endian decoding for non-ASCII words.
+    """
+    views = [data.decode("utf-8", "replace")]
+    if b"\0" in data:
+        views.append(data.decode("utf-16-le", "replace"))
+        views.append(data[1:].decode("utf-16-le", "replace"))
+        half = len(data) // 2
+        be_pattern = half > 0 and data[0::2].count(0) > half // 4 and data[1::2].count(0) < half // 4
+        if data[:2] == b"\xfe\xff" or be_pattern:
+            views.append(data.decode("utf-16-be", "replace"))
+    return views
+
+
+def binary_lines(path, data):
+    """Yield (path, LINENO_BINARY, line) for every line of every text view."""
+    for view in binary_texts(data):
+        for line in view.split("\n"):
+            yield path, LINENO_BINARY, line
+
+
+def unscanned(path, why):
+    return path, LINENO_UNSCANNED, why
+
+
+def tree_lines(root, cap):
     """Yield (path, lineno, line); stats in the returned dict-like holder."""
-    stats = {"files": 0, "skipped": 0}
+    stats = {"files": 0}
 
     def gen():
         for rel in list_tree_files(root):
@@ -207,20 +256,20 @@ def tree_lines(root):
             if not os.path.isfile(full) or os.path.islink(full):
                 continue
             try:
-                if os.path.getsize(full) > MAX_FILE_BYTES:
-                    stats["skipped"] += 1
+                if os.path.getsize(full) > cap:
+                    yield unscanned(rel, "larger than %d bytes" % cap)
                     continue
                 with open(full, "rb") as fh:
                     data = fh.read()
             except OSError:
-                stats["skipped"] += 1
-                continue
-            if b"\0" in data[:BINARY_SNIFF_BYTES]:
-                stats["skipped"] += 1
+                yield unscanned(rel, "unreadable")
                 continue
             stats["files"] += 1
-            for i, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
-                yield rel, i, line
+            if b"\0" in data:
+                yield from binary_lines(rel, data)
+            else:
+                for i, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
+                    yield rel, i, line
     return gen(), stats
 
 
@@ -242,15 +291,21 @@ def unquote_path(name):
 def diff_lines(root, git_args, stats=None):
     """Yield (path, lineno, line) for ADDED lines of the -U0 patch(es) git prints."""
     if stats is None:
-        stats = {"files": 0, "skipped": 0}
+        stats = {"files": 0}
     seen = stats.setdefault("paths", set())
     out = run_git(root, git_args)
+
+    # An added line with a NUL: git took the file for text (no NUL in its first 8000
+    # bytes, or a `diff` attribute) but part of it is binary or UTF-16. Such a line
+    # gets the binary views too. Decoding with "replace" keeps every b"\n", so the
+    # byte lines and the text lines stay aligned.
+    raw_lines = out.split(b"\n") if b"\0" in out else None
 
     def gen():
         path = None
         in_hunk = False
         lineno = 0
-        for raw in out.decode("utf-8", "replace").split("\n"):
+        for n, raw in enumerate(out.decode("utf-8", "replace").split("\n")):
             if raw.startswith("diff --git "):
                 in_hunk = False
                 path = None
@@ -274,9 +329,62 @@ def diff_lines(root, git_args, stats=None):
                     lineno = int(m.group(1))
                 continue
             if raw.startswith("+"):
-                yield path, lineno, raw[1:]
+                if raw_lines is not None and "\0" in raw:
+                    yield from binary_lines(path, raw_lines[n][1:])
+                else:
+                    yield path, lineno, raw[1:]
                 lineno += 1
     return gen(), stats
+
+
+def binary_blobs(root, diff_cmd):
+    """Return [(path, blob_oid)] of the binary files a diff-like git command changes.
+
+    git prints "Binary files differ" for these and no lines, so the text parser
+    above never sees their content. Binary is decided by git itself (numstat shows
+    "-\t-"), which also honours .gitattributes. Deleted files have no post-image.
+    """
+    raw = run_git(root, diff_cmd + ["--raw", "-z"]).split(b"\0")
+    new = {}
+    i = 0
+    while i < len(raw):
+        if raw[i].startswith(b":") and i + 1 < len(raw):
+            meta = raw[i][1:].split(b" ")
+            if len(meta) >= 5 and meta[4][:1] != b"D" and meta[1] != b"160000":
+                new[raw[i + 1]] = meta[3].decode("ascii", "replace")
+            i += 2
+        else:
+            i += 1
+    out = []
+    for rec in run_git(root, diff_cmd + ["--numstat", "-z"]).split(b"\0"):
+        if rec.startswith(b"-\t-\t"):
+            name = rec[4:]
+            if name in new:
+                out.append((name.decode("utf-8", "replace"), new[name]))
+    return out
+
+
+def blob_lines(root, blobs, cap, stats, done):
+    """Yield scan lines for whole blobs; `done` holds (path, oid) already scanned."""
+    seen = stats.setdefault("paths", set())
+    for path, oid in blobs:
+        if (path, oid) in done:
+            continue
+        done.add((path, oid))
+        size = int(run_git(root, ["cat-file", "-s", oid]).strip() or 0)
+        if size > cap:
+            yield unscanned(path, "larger than %d bytes" % cap)
+            continue
+        data = run_git(root, ["cat-file", "blob", oid])
+        if path not in seen:
+            seen.add(path)
+            stats["files"] += 1
+        yield from binary_lines(path, data)
+
+
+def chain(*parts):
+    for part in parts:
+        yield from part
 
 
 # ---------------------------------------------------------------- main
@@ -291,6 +399,21 @@ def main(argv=None):
     ap.add_argument("--no-denylist", action="store_true", help="run generic checks only")
     ap.add_argument("--root", default=".", metavar="DIR")
     ap.add_argument("--quiet", action="store_true", help="print only findings and the summary")
+    ap.add_argument("--max-file-bytes", type=int, metavar="N",
+                    help="size cap per file (default %d, or env %s); a larger file is not read, "
+                         "is reported as NOT SCANNED and makes the run exit 1. It applies to every "
+                         "file in --tree mode and to binary files in --staged and range modes; the "
+                         "added lines of a text patch are scanned whatever the file's size"
+                         % (DEFAULT_MAX_FILE_BYTES, MAX_BYTES_ENV))
+    ap.epilog = (
+        "Binary files are scanned (see the module docs); their findings print as "
+        "'path:(binary)' because a line number means nothing there, and are masked like all others. "
+        "UTF-16 content is decoded and scanned too. "
+        ".leakignore rule ids: email, ipv4, secret, private-key, any denylist rule id, and "
+        "'unscanned' to accept one specific file that is over the size cap or unreadable "
+        "(for example 'assets/big.db unscanned'). "
+        "Known limit: non-ASCII denylist words stored in legacy 8-bit encodings "
+        "(neither UTF-8 nor UTF-16) are not detected; ASCII patterns are found in any encoding.")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
@@ -307,6 +430,15 @@ def main(argv=None):
         return fail("range must look like <base>..<head>")
     if args.denylist and args.no_denylist:
         return fail("--denylist and --no-denylist are mutually exclusive")
+    cap = DEFAULT_MAX_FILE_BYTES
+    cap_src = args.max_file_bytes if args.max_file_bytes is not None else os.environ.get(MAX_BYTES_ENV)
+    if cap_src is not None:
+        try:
+            cap = int(cap_src)
+        except ValueError:
+            return fail("size cap must be an integer number of bytes")
+        if cap < 0:
+            return fail("size cap must not be negative")
     root = os.path.abspath(args.root)
     if not os.path.isdir(root):
         return fail("root is not a directory")
@@ -327,12 +459,20 @@ def main(argv=None):
 
     def scan(lines, ignores):
         found = []
+        seen_binary = set()
         for path, lineno, line in lines:
-            hits = list(builtin_findings(line))
-            for rule_id, rx in deny:
-                for m in rx.finditer(line):
-                    hits.append((rule_id, m.group(0)))
+            if lineno == LINENO_UNSCANNED:
+                hits = [("unscanned", line)]
+            else:
+                hits = list(builtin_findings(line))
+                for rule_id, rx in deny:
+                    for m in rx.finditer(line):
+                        hits.append((rule_id, m.group(0)))
             for rule_id, text in hits:
+                if lineno == LINENO_BINARY:  # several text views of one blob: report once
+                    if (path, rule_id, text) in seen_binary:
+                        continue
+                    seen_binary.add((path, rule_id, text))
                 if is_ignored(ignores, path, rule_id):
                     suppressed.add((path, lineno, rule_id, text))
                 else:
@@ -343,16 +483,27 @@ def main(argv=None):
         ignores = load_leakignore(root)
         if args.staged:
             mode = "staged"
-            lines, stats = diff_lines(root, ["diff"] + DIFF_OPTS + ["--cached"])
-            findings = scan(lines, ignores)
+            cmd = ["diff"] + DIFF_OPTS + ["--cached"]
+            lines, stats = diff_lines(root, cmd)
+            findings = scan(chain(lines, blob_lines(root, binary_blobs(root, cmd), cap, stats, set())),
+                            ignores)
         elif args.range is not None:
             mode = args.range
             # The end state of the range, then every commit in it: a line added in
             # one commit and removed by a later one still travels in the history.
-            lines, stats = diff_lines(root, ["diff"] + DIFF_OPTS + [args.range])
-            findings = scan(lines, ignores)
+            cmd = ["diff"] + DIFF_OPTS + [args.range]
+            lines, stats = diff_lines(root, cmd)
+            done = set()
+            findings = scan(chain(lines, blob_lines(root, binary_blobs(root, cmd), cap, stats, done)),
+                            ignores)
             history, _ = diff_lines(root, ["log", "--no-merges", "-p", "--format="] + DIFF_OPTS
                                     + [args.range], stats)
+            commits = run_git(root, ["rev-list", "--no-merges", args.range]).decode("ascii", "replace").split()
+            hist_blobs = []
+            for c in commits:
+                hist_blobs += binary_blobs(root, ["diff-tree", "-r", "--root", "--no-commit-id"]
+                                           + DIFF_OPTS + [c])
+            history = chain(history, blob_lines(root, hist_blobs, cap, stats, done))
             known = {(f[0], f[2], f[3]) for f in findings}
             for f in scan(history, ignores):
                 if (f[0], f[2], f[3]) not in known:
@@ -360,7 +511,7 @@ def main(argv=None):
                     findings.append(f)
         else:
             mode = "tree"
-            lines, stats = tree_lines(root)
+            lines, stats = tree_lines(root, cap)
             findings = scan(lines, ignores)
     except ConfigError as e:
         return fail(str(e))
@@ -368,15 +519,19 @@ def main(argv=None):
     if not args.quiet:
         print(deny_note)
     for path, lineno, rule_id, text in sorted(findings, key=lambda f: (f[0], f[1])):
-        print("%s:%d: [%s] %s" % (path, lineno, rule_id, mask(text)))
-    extra = ", %d skipped" % stats["skipped"] if stats["skipped"] else ""
+        if lineno == LINENO_UNSCANNED:  # text is a size note, not file content
+            print("%s: [%s] NOT SCANNED (%s)" % (path, rule_id, text))
+        elif lineno == LINENO_BINARY:
+            print("%s:(binary): [%s] %s" % (path, rule_id, mask(text)))
+        else:
+            print("%s:%d: [%s] %s" % (path, lineno, rule_id, mask(text)))
     # A broad .leakignore must not silently disable the guard: say how much it hid.
     hidden = ", %d suppressed by .leakignore" % len(suppressed) if suppressed else ""
     if findings:
         nfiles = len({f[0] for f in findings})
         print("check_leaks: %d finding(s) in %d file(s) (%s%s)" % (len(findings), nfiles, mode, hidden))
         return 1
-    print("check_leaks: clean (%s, %d files scanned%s%s)" % (mode, stats["files"], extra, hidden))
+    print("check_leaks: clean (%s, %d files scanned%s)" % (mode, stats["files"], hidden))
     return 0
 
 

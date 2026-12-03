@@ -244,7 +244,7 @@ class TaskReinjectTests(TempProject):
     # --- byte caps -------------------------------------------------------
     def test_huge_first_line_is_byte_capped_valid_utf8(self):
         write(self.p(".claude", "task.md"), "\u044f" * 100000 + "\nsecond\n")  # ~200 KB
-        p = subprocess.run(["bash", REINJECT], capture_output=True,
+        p = subprocess.run(["bash", REINJECT], capture_output=True, stdin=subprocess.DEVNULL,
                            env=dict(os.environ, CLAUDE_PROJECT_DIR=self.proj), cwd=self.proj)
         self.assertEqual(p.returncode, 0)
         out = p.stdout.decode("utf-8")  # raises if a character was cut
@@ -371,6 +371,89 @@ class ReleaseGateTests(TempProject):
         self.config(commands=["scripts/"])
         self.assertEqual(self.gate("bash scripts/rollback.sh")[0], 0)
 
+    GATED_MENTIONS = (
+        "bash scripts/deploy.sh 2>&1 | tee after-rollback.log",
+        "bash scripts/deploy.sh --note rollback-tested",
+        "echo rollback; bash scripts/deploy.sh",
+        "bash scripts/deploy.sh # rollback",
+        "cd rollback-notes && bash ../scripts/deploy.sh",
+    )
+    ROLLBACK_COMMANDS = (
+        "bash scripts/rollback.sh",
+        "bash scripts/rollback.sh 20260101-120000",
+        "ROLLBACK_BELOW_FLOOR=1 bash scripts/rollback.sh",
+    )
+
+    def test_the_word_rollback_elsewhere_does_not_open_the_gate(self):
+        sha = self.git_init()
+        os.makedirs(self.p("rollback-notes"))
+        self.config()
+        for cmd in self.GATED_MENTIONS:
+            code, _, err = self.gate(cmd)  # no approval file
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("No approval file", err, cmd)
+        self.approval(sha)  # with a valid approval the same commands pass the normal check
+        for cmd in self.GATED_MENTIONS:
+            self.assertEqual(self.gate(cmd)[0], 0, cmd)
+        self.approval(sha, verdict="NO-GO")
+        for cmd in self.GATED_MENTIONS:
+            self.assertEqual(self.gate(cmd)[0], 2, cmd)
+
+    SEGMENT_ROLLBACKS = (
+        "bash scripts/rollback.sh --deploy-previous",
+        "ROLLBACK_BELOW_FLOOR=1 bash scripts/rollback.sh deploy-2026",
+        "sudo bash /srv/app/scripts/rollback.sh",
+    )
+    GATED_SEGMENTS = (
+        "bash scripts/rollback.sh && bash scripts/deploy.sh",
+        "bash scripts/deploy.sh; bash scripts/rollback.sh",
+        "bash scripts/deploy.sh --note rollback.txt",
+    )
+
+    def test_segment_rule_exempts_a_rollback_script_with_deploy_arguments(self):
+        self.git_init()
+        for patterns in (["deploy"], ["scripts/deploy.sh"]):
+            self.config(commands=patterns)
+            for cmd in self.SEGMENT_ROLLBACKS:
+                self.assertEqual(self.gate(cmd)[0], 0, (patterns, cmd))
+        write(self.p(".claude", "teamlead.json"), "{broken")
+        for cmd in self.SEGMENT_ROLLBACKS:
+            self.assertEqual(self.gate(cmd)[0], 0, cmd)
+
+    def test_segment_rule_does_not_cover_other_segments(self):
+        self.git_init()
+        for patterns in (["deploy"], ["scripts/deploy.sh"]):
+            self.config(commands=patterns)
+            for cmd in self.GATED_SEGMENTS + self.GATED_MENTIONS:
+                self.assertEqual(self.gate(cmd)[0], 2, (patterns, cmd))
+        write(self.p(".claude", "teamlead.json"), "{broken")
+        for cmd in self.GATED_SEGMENTS + self.GATED_MENTIONS:
+            self.assertEqual(self.gate(cmd)[0], 2, cmd)
+
+    def test_rollback_commands_pass_without_approval(self):
+        self.git_init()
+        for patterns in (["scripts/deploy.sh"], ["scripts/"], ["deploy", "scripts/"]):
+            self.config(commands=patterns)
+            for cmd in self.ROLLBACK_COMMANDS:
+                self.assertEqual(self.gate(cmd)[0], 0, (patterns, cmd))
+
+    def test_rollback_named_script_matching_a_pattern_stays_exempt(self):
+        self.git_init()
+        self.config(commands=["deploy"])
+        self.assertEqual(self.gate("bash scripts/deploy-rollback.sh")[0], 0)
+        self.assertEqual(self.gate('bash "scripts/Deploy-Rollback.sh"')[0], 0)
+        self.assertEqual(self.gate("bash scripts/deploy.sh")[0], 2)
+        # one exempt word does not cover a second, guarded one
+        self.assertEqual(self.gate("bash scripts/deploy-rollback.sh && bash scripts/deploy.sh")[0], 2)
+
+    def test_malformed_config_rollback_word_rule(self):
+        self.git_init()
+        write(self.p(".claude", "teamlead.json"), "{broken")
+        for cmd in self.GATED_MENTIONS:
+            self.assertEqual(self.gate(cmd)[0], 2, cmd)
+        for cmd in self.ROLLBACK_COMMANDS + ("bash scripts/deploy-rollback.sh",):
+            self.assertEqual(self.gate(cmd)[0], 0, cmd)
+
     def test_malformed_stdin_allows(self):
         self.git_init()
         self.config()
@@ -466,7 +549,35 @@ class ReleaseGateTests(TempProject):
         self.assertEqual(code, 2)
         self.assertIn("python3", err)
         self.assertEqual(self.gate_without_python("ls -la")[0], 0)
-        self.assertEqual(self.gate_without_python("bash scripts/rollback.sh --deploy-previous")[0], 0)
+        for cmd in self.ROLLBACK_COMMANDS + ("bash scripts/deploy-rollback.sh",):
+            self.assertEqual(self.gate_without_python(cmd)[0], 0, cmd)
+        for cmd in self.GATED_MENTIONS:
+            code, _, err = self.gate_without_python(cmd)
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("python3", err)
+        for cmd in self.SEGMENT_ROLLBACKS:
+            self.assertEqual(self.gate_without_python(cmd)[0], 0, cmd)
+        for cmd in self.GATED_SEGMENTS:
+            self.assertEqual(self.gate_without_python(cmd)[0], 2, cmd)
+
+    def test_no_python_judges_the_command_not_the_rest_of_the_hook_input(self):
+        # Real hook input also carries a description, the session cwd and the transcript
+        # path. A rollback whose description says "deploy" was blocked without python3.
+        self.git_init()
+        self.config(commands=["deploy"])
+        cases = (  # (command, description, cwd, expected)
+            ("bash scripts/rollback.sh 2>&1 | tail -20", "Roll back the failed deploy", self.proj, 0),
+            ("cd /srv/app && bash scripts/rollback.sh", "Roll back", "/srv/deploy-tools", 0),
+            ("ls -la", "List files", "/srv/deploy-tools", 0),
+            ("bash scripts/deploy.sh", "Deploy, rollback.sh is the fallback", self.proj, 2),
+            ("bash scripts/deploy.sh", "Run it", self.proj, 2),
+        )
+        for command, desc, cwd, want in cases:
+            stdin = json.dumps({"session_id": "s1", "transcript_path": cwd + "/t.jsonl", "cwd": cwd,
+                                "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                "tool_input": {"command": command, "description": desc}})
+            self.assertEqual(self.gate_without_python(None, stdin=stdin)[0], want, (command, desc, cwd))
+            self.assertEqual(run(GATE, stdin=stdin, project=self.proj)[0], want, ("python", command, desc))
 
     def test_hooks_json_is_valid_and_wired(self):
         with open(os.path.join(HOOKS, "hooks.json")) as f:

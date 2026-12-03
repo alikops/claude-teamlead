@@ -19,6 +19,16 @@ RELEASE_PREFIX=myapp                     # directory name prefix (default: relea
 KEEP_RELEASES=5                          # newest N kept; current and rollback target are never removed
 # SHARED_DIRS="node_modules uploads"     # paths symlinked from APP_DIR into each release (must not be in git)
 
+# --- Rollback floor (capability floor) ----------------------------------------
+# A rollback must never land on a release too old to know something already on sale
+# or already written to data in a new format. Releases ship `release_caps` (what they
+# can do) and `release_requires` (what must exist from them on), one name per line.
+# RECORD_ROLLBACK_FLOOR=1 makes deploy.sh, after a passing live check, append the names
+# from release_requires to $RELEASES_DIR/.required_caps; rollback never goes below it.
+# Turn it on only in the environment where products are sold or data is committed to the
+# new format. Default off: no floor file, no restriction.
+RECORD_ROLLBACK_FLOOR=0
+
 # --- Guards before anything is touched ---------------------------------------
 REQUIRED_TOOLS="git tar curl"            # names (looked up on PATH) or file paths; a missing one refuses the deploy
 LEAK_CHECK_CMD="python3 scripts/check_leaks.py"   # must accept: --tree | --staged | <base>..<head>; exit != 0 = finding

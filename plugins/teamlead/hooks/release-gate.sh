@@ -25,15 +25,41 @@
 # commands run on another machine (ssh) or through a wrapper script.
 # The deploy-validator agent writes the approval file, and only on GO.
 #
-# Rollback is the emergency path and is never gated: do not list rollback
-# commands in "commands"; any command containing "rollback" is skipped anyway.
+# Rollback is the emergency path and is never gated. Two rules, either one
+# ignores a hit of a guarded pattern:
+#  1. Word rule: the shell word that holds the hit also contains "rollback"
+#     (case-insensitive). `bash scripts/deploy-rollback.sh` passes with the
+#     pattern "deploy".
+#  2. Segment rule: the segment that holds the hit runs a rollback script, that
+#     is it has a word whose basename contains "rollback" and ends in `.sh`,
+#     or is exactly `rollback` (as the first word or as a path, so `./rollback`
+#     counts, `--note rollback` does not). In python a `#` comment is ignored. So `bash scripts/rollback.sh
+#     --deploy-previous` and `sudo bash /srv/app/scripts/rollback.sh` pass even
+#     with the pattern "deploy", a broken config or no python3.
+# Words are cut at whitespace and at ; & | ( ) < > and a backtick. Segments are
+# cut at ; & | ( ) and newlines (which covers && and ||). A command that matches
+# no pattern is allowed. The mere word elsewhere does not exempt anything:
+# `bash scripts/deploy.sh 2>&1 | tee after-rollback.log`, `... --note
+# rollback-tested`, `... --note rollback.txt`, `echo rollback; bash
+# scripts/deploy.sh`, a trailing `# rollback` comment, and a deploy in another
+# segment (`bash scripts/rollback.sh && bash scripts/deploy.sh`,
+# `bash scripts/deploy.sh; bash scripts/rollback.sh`) are still gated.
+# The same two rules run in bash when python3 is missing (see below).
+#
+# KNOWN WAYS AROUND (this is a speed bump, not a boundary): indirection through
+# variables (`X=scripts/dep; bash ${X}loy.sh`), globs (`scripts/dep*.sh`),
+# a copy or symlink under another name, another interpreter or an eval of a
+# built string, a wrapper script, a command run on another machine, and a deploy
+# in the same segment as a rollback script word (`bash scripts/rollback.sh
+# scripts/deploy.sh` passes).
 #
 # Exit codes: 0 allow, 2 block (stderr is shown to the model).
 # No <project>/.claude/teamlead.json: exits 0 in bash, without starting python3.
 # Config present but python3 not runnable: blocks only commands containing
-# "deploy" (rollback excepted) and says python3 is required; all others pass.
-# Malformed stdin allows. A malformed config (not JSON, or "commands" that is
-# neither a list nor a string) blocks only commands that contain "deploy".
+# "deploy" in a word without "rollback", and says python3 is required; all
+# others pass. Malformed stdin allows. A malformed config (not JSON, or
+# "commands" that is neither a list nor a string) blocks only commands that
+# contain "deploy" by the same word rule.
 set -u
 
 input=""
@@ -55,14 +81,26 @@ fi
 if [ "$fast_ok" = 1 ] && [ ! -f "$proj_dir/.claude/teamlead.json" ]; then exit 0; fi
 
 # A config exists but python3 does not run: the gate cannot judge, so it blocks
-# commands that contain "deploy" and lets everything else (and rollback) through.
+# commands that contain "deploy" and lets everything else through. Same two
+# rules as the python part, on the "command" string cut out of the JSON by sed
+# (still JSON-escaped; the description, cwd and transcript path are not judged:
+# "Roll back the failed deploy" in a description must not block a rollback). If
+# no command string can be cut out, the whole input is judged. Cut it into
+# segments at ; & | ( ) and an escaped newline, drop the segments that run a
+# rollback script, cut the rest into words at whitespace, ; & | ( ) < > a
+# backtick, a backslash and a double quote, drop the words that contain
+# "rollback", look for "deploy" in what is left. (Here a `# comment` is not cut
+# off, and a bare `rollback` counts only at the start of a segment or after / or
+# a quote.)
 if ! python3 -c 'import sys' >/dev/null 2>&1; then
-    case "$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]')" in
-        *rollback*) exit 0 ;;
-        *deploy*)
-            echo "release-gate: python3 is required for the release gate (it is configured in $proj_dir/.claude/teamlead.json) but python3 is not available. Install python3, or disable the gate with \"enabled\": false, before running a deploy command." >&2
-            exit 2 ;;
-    esac
+    rb_script='(^|[[:space:]"\\/])[^[:space:]"\\/]*rollback[^[:space:]"\\/]*\.sh([[:space:]"\\]|$)|(^[[:space:]]*|[/"\\])rollback([[:space:]"\\]|$)'
+    judged=$(printf '%s\n' "$input" | sed -nE 's/.*"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | head -1)
+    [ -n "$judged" ] || judged=$input
+    if printf '%s' "$judged" | tr '[:upper:]' '[:lower:]' | tr "'" '"' | sed 's/\\n/;/g' | tr ';&|()' '\n' \
+        | grep -Ev "$rb_script" | tr ' \t;&|()<>`\\"' '\n' | grep -v rollback | grep -q deploy; then
+        echo "release-gate: python3 is required for the release gate (it is configured in $proj_dir/.claude/teamlead.json) but python3 is not available. Install python3, or disable the gate with \"enabled\": false, before running a deploy command." >&2
+        exit 2
+    fi
     exit 0
 fi
 
@@ -91,9 +129,47 @@ except Exception:
 
 cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else ""
 proj = os.environ.get("TL_PROJECT_ENV") or cwd or os.getcwd()
-lower = command.lower()
-if "rollback" in lower:
-    allow()
+
+def is_sep(ch):
+    return ch.isspace() or ch in ";&|()<>`"
+
+def runs_rollback_script(segment):
+    words = segment.split()
+    for n, w in enumerate(words):
+        if w.startswith("#"):
+            break  # a comment runs to the end of the line
+        w = w.strip("\"'")
+        base = w.rsplit("/", 1)[-1].lower()
+        if "rollback" in base and base.endswith(".sh"):
+            return True
+        if base == "rollback" and (n == 0 or "/" in w):  # `rollback`, `./rollback`; not `# rollback`, `--note rollback`
+            return True
+    return False
+
+def live_hits(pattern, command=command):
+    """Start offsets of `pattern` in the command, except hits whose shell word
+    (the hit widened to the next separators) contains "rollback", and hits in a
+    segment that runs a rollback script."""
+    out, start = [], 0
+    while pattern:
+        i = command.find(pattern, start)
+        if i < 0:
+            break
+        a, b = i, i + len(pattern)
+        while a > 0 and not is_sep(command[a - 1]):
+            a -= 1
+        while b < len(command) and not is_sep(command[b]):
+            b += 1
+        if "rollback" not in command[a:b].lower():
+            c, d = i, i + len(pattern)
+            while c > 0 and command[c - 1] not in ";&|()\n":
+                c -= 1
+            while d < len(command) and command[d] not in ";&|()\n":
+                d += 1
+            if not runs_rollback_script(command[c:d]):
+                out.append(i)
+        start = i + 1
+    return out
 
 cfg_path = os.path.join(proj, ".claude", "teamlead.json")
 if not os.path.isfile(cfg_path):
@@ -105,7 +181,7 @@ try:
     if not isinstance(cfg, dict):
         raise ValueError("top level is not an object")
 except Exception as e:
-    if "deploy" in lower:
+    if live_hits("deploy", command.lower()):
         block("release-gate: %s is not valid JSON (%s). Fix the config before running a deploy command." % (cfg_path, e))
     allow()
 
@@ -117,11 +193,11 @@ cmds = gate.get("commands", [])
 if isinstance(cmds, str):
     cmds = [cmds]  # a bare string is one pattern, not a list of its characters
 if not isinstance(cmds, list):
-    if "deploy" in lower:
+    if live_hits("deploy", command.lower()):
         block("release-gate: releaseGate.commands in %s must be a list of strings. Fix the config before running a deploy command." % cfg_path)
     allow()
 patterns = [p for p in cmds if isinstance(p, str) and p]
-hits = [command.find(p) for p in patterns if p in command]
+hits = [i for p in patterns for i in live_hits(p)]
 if not hits:
     allow()
 at = min(hits)

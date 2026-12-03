@@ -1,7 +1,7 @@
 {
   "name": "teamlead",
   "description": "Team-lead workflow for Claude Code: risk-triggered modes, acceptance contracts, verification by what the user sees, context-free review, safe release scripts, data-isolation guard, and session memory hooks.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": {
     "name": "claude-teamlead contributors"
   },

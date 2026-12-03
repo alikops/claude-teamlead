@@ -3,10 +3,11 @@
 A way of building apps and websites with Claude Code, packaged as a plugin. One
 team used it every day for months to build and run a web app, its backend with
 payments, and an iOS app up to its first store release. The plugin holds the
-rules, hooks, agents, slash commands and scripts that survived that use. Every
+rules, hooks, agents, slash commands and scripts, most of which survived that use. Every
 rule exists because skipping it once cost something: a wrong deploy, a leaked
 record, a green build that crashed at launch. The incidents are described in
 anonymised form, and product names, hosts and people's data are removed.
+Where the plugin goes beyond what the team ran, the reference says so.
 
 A Russian summary is in [README_ru.md](README_ru.md). The full catalogue of
 mechanics, with the problem each one solves, how it works, what it leads to and
@@ -34,8 +35,8 @@ how to check it, is [docs/MECHANICS.md](docs/MECHANICS.md).
 | Decisions | When to decide, when to ask the owner, how to record the answer and apply it everywhere | [decisions.md](plugins/teamlead/skills/teamlead/references/decisions.md) |
 | Memory | Primer, lessons log, project memory, shared notes | [memory-and-docs.md](plugins/teamlead/skills/teamlead/references/memory-and-docs.md) |
 | Git beside neighbours | Commit only your paths, a release coordinator, a release lock, shared machine etiquette | [git-and-sessions.md](plugins/teamlead/skills/teamlead/references/git-and-sessions.md) |
-| Release path | Staging first, one SHA, deploy from a snapshot, live check, rollback to the last working release | [release.md](plugins/teamlead/skills/teamlead/references/release.md) |
-| Data boundaries and leak guard | Rule zero, three scan modes, synthetic test data, backups that fail closed | [data-boundaries.md](plugins/teamlead/skills/teamlead/references/data-boundaries.md) |
+| Release path | Staging first, one SHA, deploy from a snapshot, live check, rollback to the last working release that holds the rollback floor, a pre-release flow stand without production secrets | [release.md](plugins/teamlead/skills/teamlead/references/release.md) |
+| Data boundaries and leak guard | Rule zero, three scan modes, binary files scanned, a transfer recipe for pushes, synthetic test data, backups that fail closed | [data-boundaries.md](plugins/teamlead/skills/teamlead/references/data-boundaries.md) |
 | Mobile apps | Two release streams, a server that only adds fields, a minimum-version screen, builds from a clean snapshot | [mobile.md](plugins/teamlead/skills/teamlead/references/mobile.md) |
 | Surface checklists | Payments, async jobs, contracts, personal data, backups, legal texts, localisation | [surface-checklists.md](plugins/teamlead/skills/teamlead/references/surface-checklists.md) |
 | Lessons catalogue | Short stories of what broke and which rule followed | [lessons.md](plugins/teamlead/skills/teamlead/references/lessons.md) |
@@ -119,8 +120,10 @@ Keys of `.claude/teamlead.json`, exactly as the hooks read them:
 }
 ```
 
-`commands` entries are substring matches on the Bash command. A command that
-contains `rollback` is never gated. A config that is not valid JSON, or whose
+`commands` entries are substring matches on the Bash command. Rollback commands
+are never gated, on any path; a deploy command that only mentions rollback (in a
+log file name, an argument or a comment) is gated. The exact rule is in the
+header comment of [release-gate.sh](plugins/teamlead/hooks/release-gate.sh). A config that is not valid JSON, or whose
 `commands` is neither a list nor a string, makes the release gate block only
 commands that contain `deploy`; the other hooks ignore
 it and keep their defaults. The session and prompt hooks always exit 0, because
@@ -146,18 +149,20 @@ gated**: it is the emergency path.
 | Agent | Use it when |
 |---|---|
 | [context-free-reviewer](plugins/teamlead/agents/context-free-reviewer.md) | A change has a risk trigger. It gets only a diff and a hazard list, runs targeted tests and its own mutations, and returns blockers and notes |
-| [deploy-validator](plugins/teamlead/agents/deploy-validator.md) | Before a release. It checks one exact SHA (range, leak guard, tests in a snapshot, migrations, config, assets, lock, rollback) and writes the approval file only on GO. It never deploys |
-| [payment-auditor](plugins/teamlead/agents/payment-auditor.md) | A change touches payments, entitlements, promo or free grants, refunds or webhooks. Read-only audit with PASS or FAIL |
+| [deploy-validator](plugins/teamlead/agents/deploy-validator.md) | Before a release. It checks one exact SHA in a fixed order and stops at the first blocker (range, pin, leak guard, tests in a snapshot, linter, environment key names, protected files, migrations, assets, lock, rollback and floor, manual steps, the staging user flow) and writes the approval file only on GO. It never deploys |
+| [payment-auditor](plugins/teamlead/agents/payment-auditor.md) | A change touches payments, entitlements, promo or free grants, refunds or webhooks. Read-only audit with PASS or FAIL. The project lists its payment files in `CLAUDE.md` |
 
 ## Leak guard
 
 [check_leaks.py](plugins/teamlead/scripts/check_leaks.py) stops private data from
 entering a public repository or crossing a data boundary. It finds emails, IPv4
 addresses, credentials by shape, private-key headers, and the words in your own
-private denylist, which lives outside the repository. It runs on a tree, on the
+private denylist, which lives outside the repository. It scans binary files and
+UTF-16 text too, and a file over the size cap is reported as not scanned, never
+passed. It runs on a tree, on the
 staged lines (commit hook), or on a commit range (before sending code anywhere),
 and it never prints a full match. It needs only Python 3.8 and the standard
-library. Usage, denylist format, `.leakignore` and exit codes:
+library. Usage, the size cap, denylist format, `.leakignore` and exit codes:
 [data-boundaries.md](plugins/teamlead/skills/teamlead/references/data-boundaries.md).
 
 ## Release templates
@@ -165,8 +170,8 @@ library. Usage, denylist format, `.leakignore` and exit codes:
 [templates/release/](plugins/teamlead/templates/release/README.md) holds a
 config-driven set of scripts: `deploy.sh` (one pinned commit as an immutable
 snapshot, tests inside it, preflight before the switch, atomic symlink switch,
-live check, automatic rollback), `rollback.sh` (to the last release that worked,
-never gated), `release_lock.sh` (a lock on a git ref), `check_service_live.sh`
+live check, automatic rollback), `rollback.sh` (to the last release that worked
+and holds the rollback floor, never gated), `release_lock.sh` (a lock on a git ref), `check_service_live.sh`
 (proves the service works, not just runs), `publish_staging.sh` (fast-forward
 only) and `release.conf.example`. The git hooks in
 [templates/git-hooks/](plugins/teamlead/templates/git-hooks/) and

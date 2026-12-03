@@ -180,6 +180,9 @@ Entry form: **incident** → rule → `reference`.
   release script. `release.md`
 - An audit found a failed restart without rollback, deploys without tests, a wrong rollback target.
   → Audit the release process with reproductions, then make each finding a gate. `release.md`
+- A rollback could land on a release that did not know a product already on sale in a store, so a
+  buyer would pay and get nothing. → A rollback floor from capability files; rollback never goes below
+  it, and the emergency bypass needs the owner's word. `release.md`
 
 ## People's data and secrets
 
@@ -191,8 +194,21 @@ Entry form: **incident** → rule → `reference`.
   → Never route around; the owner decides and the limits are written. `data-boundaries.md`
 - A `<placeholder>` inside a shell block ran literally on a server. → Commands for the owner are
   complete and run where they are clicked. `data-boundaries.md`
+- The leak guard skipped binary files, and a database dump or a UTF-16 export is how personal data
+  leaves. → Scan binary content too; a file over the size cap is reported NOT SCANNED, never passed
+  silently. `data-boundaries.md`
+- A push into another region runs no hook on the receiving side. → Range check before the push, push
+  into a namespaced ref, reset only the mirror branch, journal each transfer. `data-boundaries.md`
 - Memory outside git carried real references. → Scan memory before any transfer; a finding stops the
   whole transfer. `data-boundaries.md`
+
+## Gates that prove intent
+
+- A commit gate for payment files searched its audit tag in the whole command text: an `echo` with
+  the tag passed, and a tag inside a message file was blocked. → Read the real commit message, or bind
+  a verdict file to the index tree. `surface-checklists.md`
+- A deploy gate passed when a marker variable stood anywhere in the line. → It proves intent, not
+  validation: call it a speed bump and keep the real gate in the release script. `release.md`
 
 ## Working with the owner
 

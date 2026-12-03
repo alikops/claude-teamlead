@@ -29,7 +29,22 @@
 #
 # Commands run with RELEASE_DIR exported. Their output is never echoed on
 # success, so secrets in command lines or env stay out of logs.
+#
+# Arguments are checked before the config is read or any check runs: -h/--help
+# prints the usage (exit 0); an option, a third argument or a TIMEOUT_SEC that
+# is not a whole number is refused with exit 2.
 set -euo pipefail
+
+usage() { echo "usage: check_service_live.sh [RELEASE_DIR] [TIMEOUT_SEC]   (defaults: \$RELEASE_DIR; LIVE_TIMEOUT_SEC, else 60; config: release.conf next to this script, or \$RELEASE_CONF)"; }
+bad_args() { usage >&2; echo "check_service_live.sh: $*; nothing was checked" >&2; exit 2; }
+for a in "$@"; do
+    case "$a" in -h|--help) usage; exit 0 ;; esac
+done
+case "${1:-}" in -*) bad_args "unknown option \"$1\"" ;; esac
+[ $# -le 2 ] || bad_args "too many arguments"
+if [ $# -eq 2 ]; then
+    case "$2" in ''|*[!0-9]*) bad_args "TIMEOUT_SEC must be a whole number of seconds, not \"$2\"" ;; esac
+fi
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib_releases.sh
